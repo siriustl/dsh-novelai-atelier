@@ -62,6 +62,7 @@ async function check(page, name, fn) {
     const path = join(output, `failure-${report.checks.length}.png`)
     await page.screenshot({ path }).catch(() => {})
     report.checks.push({ name, passed: false, error: error.message, screenshot: path })
+    console.error(`[React ${reactVersion}] ${name}: ${error.stack ?? error.message}`)
   }
 }
 async function mount(page) { await page.evaluate(() => window.__verification.remount()); await page.locator('.nai-nav button').first().waitFor(); await page.locator('main').waitFor() }
@@ -450,13 +451,16 @@ try {
             assert.ok(layout.fit, `Masonry thumbnails must keep the whole artwork visible: ${JSON.stringify(layout)}`)
 
             // Polling must reuse the cards instead of remounting them.
-            const beforePoll = await page.evaluate(() => {
-              const image = document.querySelector('.nai-gallery .cell img')
+            const firstImage = page.locator('.nai-gallery .cell img').first()
+            const beforePoll = await firstImage.evaluate((image) => {
               image.dataset.masonryProbe = 'kept'
               return image.dataset.masonryProbe
             })
-            await page.waitForTimeout(6800)
-            const afterPoll = await page.evaluate(() => document.querySelector('.nai-gallery .cell img')?.dataset.masonryProbe ?? '')
+            const poll = await page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/gallery'), { timeout: 12000 })
+            assert.ok(poll.ok())
+            await poll.finished()
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+            const afterPoll = await firstImage.evaluate(image => image.dataset.masonryProbe)
             assert.equal(afterPoll, beforePoll, 'A gallery refresh must not remount the masonry cards')
             assert.equal(await page.evaluate(() => localStorage.getItem('nai-atelier.gallery-density')), null)
 
@@ -475,16 +479,17 @@ try {
 
             await page.getByRole('button', { name: '筛选', exact: true }).click()
             await page.getByLabel('模型', { exact: true }).selectOption('nai-diffusion-5-full')
-            await page.getByLabel('从', { exact: true }).fill('2025-03-09')
-            await page.waitForTimeout(100)
             const expectedAfter = await page.evaluate(() => new Date('2025-03-09T00:00:00').toISOString())
-            const request = [...fixture.requests].reverse().find((item) => {
-              if (!item.path.includes('/gallery?')) return false
-              const params = new URLSearchParams(item.path.split('?')[1])
-              return params.get('model') === 'nai-diffusion-5-full' && params.get('after') === expectedAfter
-            })
-            assert.ok(request, 'Model and date filters must reach the existing gallery endpoint')
-            const filters = new URLSearchParams(request.path.split('?')[1])
+            const [filtered] = await Promise.all([
+              page.waitForResponse(response => {
+                const url = new URL(response.url())
+                // 只选模型也会带 after=，等日期输入产生的下一次请求。
+                return url.pathname.endsWith('/gallery') && Boolean(url.searchParams.get('after'))
+              }),
+              page.getByLabel('从', { exact: true }).fill('2025-03-09'),
+            ])
+            assert.ok(filtered.ok())
+            const filters = new URL(filtered.url()).searchParams
             assert.equal(filters.get('model'), 'nai-diffusion-5-full')
             assert.equal(filters.get('after'), expectedAfter)
 
@@ -495,8 +500,11 @@ try {
             await viewer.getByRole('button', { name: '适应窗口', exact: true }).click()
             await viewer.getByRole('button', { name: '100%', exact: true }).click()
             assert.equal(await viewer.getByRole('button', { name: '100%', exact: true }).getAttribute('aria-pressed'), 'true')
-            await viewer.locator('img').waitFor()
-            assert.equal(await viewer.locator('img').evaluate((image) => image.naturalWidth), width)
+            const imageWidth = await viewer.locator('img').evaluate(async (image) => {
+              await image.decode()
+              return image.naturalWidth
+            })
+            assert.equal(imageWidth, width)
             await screenshot(page, 'image-inspector-dark-1200')
             await viewer.getByRole('button', { name: '下一张', exact: true }).click()
             await viewer.getByRole('heading').filter({ hasText: '2 / 3' }).waitFor()
@@ -871,7 +879,10 @@ try {
           await canvas.click({ position: { x: width / 2, y: height / 2 } }); assert.deepEqual(await pixel(), [255, 255, 255, 255])
           await page.getByRole('button', { name: '撤销', exact: true }).click(); assert.deepEqual(await pixel(), [0, 0, 0, 255])
           await canvas.click({ position: { x: width / 2, y: height / 2 } }); await screenshot(page, 'mask-light-1200')
-          await page.getByRole('button', { name: '保存遮罩', exact: true }).click(); await page.getByRole('dialog').waitFor({ state: 'hidden' }); await saved(page)
+          await page.getByRole('button', { name: '保存遮罩', exact: true }).click()
+          await page.getByText('遮罩已保存', { exact: true }).waitFor({ timeout: 15000 })
+          await page.getByRole('dialog').waitFor({ state: 'hidden' })
+          await saved(page)
           assert.ok(fixture.draft.request.mask_path?.endsWith('.png'))
         })
       }

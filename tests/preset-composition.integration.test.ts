@@ -10,6 +10,8 @@ const desktop = process.env['NAI_PRESET_DESKTOP_EXECUTABLE'] ?? ['D:/Program Fil
 const script = fileURLToPath(new URL('../scripts/verify-preset-composition.mjs', import.meta.url))
 const project = fileURLToPath(new URL('..', import.meta.url))
 const available = desktop && existsSync(desktop)
+// 桌面探针会加载完整预设，冷启动和退出在繁忙的 Windows 上可能超过半分钟。
+const probeTimeout = 90_000
 let root = ''
 let report: any
 
@@ -21,13 +23,13 @@ describe.skipIf(!available)('complete installed DSH preset composition', () => {
       cwd: project, windowsHide: true,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NAI_PRESET_REPORT: path,
         NAI_SCOPE_HOST_MANIFEST: desktopManifest(desktop!) },
-      stdio: 'inherit', timeout: 30000,
+      stdio: 'inherit', timeout: probeTimeout,
     })
     if (child.error) throw child.error
     expect(child.status).toBe(0)
     report = JSON.parse(readFileSync(path, 'utf8'))
     expect(report.passed).toBe(true)
-  }, 40000)
+  }, probeTimeout + 10_000)
   afterAll(() => {
     if (!root) return
     const checked = resolve(root)

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { openFolder } from '../src/workbench/reveal.ts'
@@ -68,7 +68,8 @@ describe('folder launcher', () => {
 })
 
 async function server(permitted: boolean) {
-  const root = mkdtempSync(join(tmpdir(), 'nai-reveal-')); roots.push(root)
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'nai-reveal-'))
+  roots.push(root)
   const wb = new Workbench(root)
   const asset = await wb.assets.add(encodePng(1, 1, new Uint8Array([10, 20, 30, 255])), 'pixel.png')
   const job = wb.store.recordDirectJob({ operation: 'generate', request: {} }, { assets: [asset] }, 0)

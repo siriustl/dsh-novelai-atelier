@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import sharp from 'sharp'
@@ -7,7 +7,12 @@ import { Workbench } from '../src/workbench/app.ts'
 import { revealArtwork } from '../src/workbench/reveal.ts'
 
 const roots: string[] = []
-function workbench() { const root = mkdtempSync(join(tmpdir(), 'nai-artwork-')); roots.push(root); return new Workbench(root) }
+function workbench() {
+  // Windows 的 TEMP 可能使用 8.3 短路径，画廊返回的是解析后的路径。
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'nai-artwork-'))
+  roots.push(root)
+  return new Workbench(root)
+}
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 describe('artwork previews and file locations', () => {
