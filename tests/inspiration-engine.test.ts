@@ -401,6 +401,13 @@ describe('network lifecycle and error contracts', () => {
     expect(JSON.stringify(result)).not.toContain('private-password')
   })
 
+  it('素材与生图使用相同的 SOCKS5 代理协议', async () => {
+    network.fetch.mockResolvedValueOnce(json([]))
+    await engine(() => 'socks5://localhost:1080').searchDanbooru('', 2)
+    expect(network.agents[0].url).toBe('socks5://localhost:1080')
+    expect(network.fetch.mock.calls[0]![1].dispatcher).toBe(network.agents[0])
+  })
+
   it('reuses one dispatcher, gracefully rotates settings, and recreates after stop', async () => {
     let proxy = 'http://proxy-a:8080'
     const e = engine(() => proxy)

@@ -36,7 +36,10 @@ export function inspectImage(path: string): Record<string, unknown> {
   const target = expandPath(path)
   if (!existsSync(target) || !statSync(target).isFile() || statSync(target).size > 64 * 1024 * 1024)
     throw new Error('Image must be a local file no larger than 64 MiB')
-  const data = readFileSync(target)
+  return inspectPng(readFileSync(target), target)
+}
+
+export function inspectPng(data: Uint8Array, target: string): Record<string, unknown> {
   const decoded = decodePng(data)
   if (decoded.width * decoded.height > 32 * 1024 * 1024) throw new Error('Image exceeds the inspection pixel limit')
   const im = Raster.fromDecoded(decoded)

@@ -143,13 +143,14 @@ export class OperationExecutor {
     this.lock = lock
   }
 
+  // 旧任务带有冻结的客户端，没有当前接口时仍可写入不含接口 ID 的回执。
   private targetId(): string | undefined {
     try { return this.config.target?.()?.id } catch { return undefined }
   }
 
   makeClient(signal?: AbortSignal, endpointId?: string): NovelAIClient {
-    let resolved: ConnectionTarget | undefined
-    try { resolved = this.config.target?.(endpointId) } catch (error) { if (endpointId) throw error }
+    // 多接口配置必须成对使用同一个站点的地址和令牌，解析失败时交给调用方处理。
+    const resolved = this.config.target?.(endpointId)
     return new NovelAIClient({
       token: resolved?.token ?? this.config.token(), baseUrl: resolved?.baseUrl ?? this.config.baseUrl(),
       proxy: this.config.proxy(), signal,
@@ -159,14 +160,13 @@ export class OperationExecutor {
 
   /** Run one prepared operation end-to-end and persist a recovery receipt. */
   async execute(operation: PreparedOperation, options: { client?: NovelAIClient; endpointId?: string; outputDir?: string; beforeSubmit?: () => void; signal?: AbortSignal } = {}): Promise<Record<string, unknown>> {
-    // An implicit call runs on the active endpoint; record which one served it.
     const endpointId = options.endpointId ?? this.targetId()
     const warnings = [...operation.warnings]
     let submissionStarted = false
     this.activeRuns++
     try {
       return await this.lock.run(async () => {
-        const client = options.client ?? this.makeClient(options.signal, options.endpointId)
+        const client = options.client ?? this.makeClient(options.signal, endpointId)
         options.signal?.throwIfAborted()
         options.beforeSubmit?.()
         options.signal?.throwIfAborted()

@@ -2,6 +2,7 @@
 import type { Store, Rec } from './store.ts'
 import { KeyError, integer, nowStamp, asUtc } from './util.ts'
 import { entryFilterTag } from './library.ts'
+import { jobView } from './storeQueue.ts'
 
 export function applyStoreCreative(store: Store): void {
   const data = () => store.data
@@ -19,7 +20,7 @@ export function applyStoreCreative(store: Store): void {
     }
     const afterTime = dateBound(after), beforeTime = dateBound(before)
     if (afterTime !== null && beforeTime !== null && afterTime > beforeTime) throw new Error('after must not be later than before')
-    const rows = data().jobs.filter((j) => j.archived === (archived ? 1 : 0))
+    const needle = query.toLowerCase()
     const normalize = (value: unknown): string => typeof value === 'string' ? value.toLowerCase().replace(/\s+/gu, ' ').trim() : ''
     const entries = characterId || artistId ? store.listEntries() : []
     const filterTag = (id: string, kind: string): string | null => {
@@ -35,39 +36,30 @@ export function applyStoreCreative(store: Store): void {
       return normalize([request['prompt'], ...characters.map((character) => character?.['prompt'])]
         .filter((value): value is string => typeof value === 'string' && value.length > 0).join('\n'))
     }
-    const filtered = rows.filter((j) => {
+    const filtered = data().jobs.filter((j) => {
+      if (j.archived !== (archived ? 1 : 0)) return false
       if (status && j.status !== status) return false
       if (scheduleId && j.schedule_id !== scheduleId) return false
       if (afterTime !== null && Date.parse(j.created_at) < afterTime) return false
       if (beforeTime !== null && Date.parse(j.created_at) > beforeTime) return false
       if (favorite && j.favorite !== 1) return false
-      const snapshot = JSON.parse(j.snapshot) as Rec
-      if (model && ((snapshot['request'] as Rec)?.['model'] ?? '') !== model) return false
       if (characterTag === '' || artistTag === '') return false
-      if (characterTag || artistTag) {
-        const text = jobText(snapshot)
-        if (characterTag && !text.includes(characterTag)) return false
-        if (artistTag && !text.includes(artistTag)) return false
-      }
-      if (query) {
-        const haystack = JSON.stringify(snapshot).toLowerCase()
-        if (!haystack.includes(query.toLowerCase()) && !j.id.toLowerCase().includes(query.toLowerCase()) && !(j.error ?? '').toLowerCase().includes(query.toLowerCase())) return false
+      // 快照已是 JSON 文本。普通翻页只解析当页，结构化筛选才需要读取每条请求。
+      if (needle && !j.id.toLowerCase().includes(needle) && !j.batch_id.toLowerCase().includes(needle)
+        && !(j.error ?? '').toLowerCase().includes(needle) && !j.snapshot.toLowerCase().includes(needle)) return false
+      if (model || characterTag || artistTag) {
+        const snapshot = JSON.parse(j.snapshot) as Rec
+        if (model && ((snapshot['request'] as Rec)?.['model'] ?? '') !== model) return false
+        if (characterTag || artistTag) {
+          const text = jobText(snapshot)
+          if (characterTag && !text.includes(characterTag)) return false
+          if (artistTag && !text.includes(artistTag)) return false
+        }
       }
       return true
     })
     const sorted = filtered.sort((a, b) => b.created_at.localeCompare(a.created_at))
-    const items = sorted.slice(offset, offset + limit).map((j) => {
-      const view = JSON.parse(j.snapshot) as Rec
-      Object.assign(view, {
-        id: j.id, batch_id: j.batch_id, schedule_id: j.schedule_id, status: j.status, error: j.error,
-        attempts: j.attempts, created_at: j.created_at, updated_at: j.updated_at, started_at: j.started_at, finished_at: j.finished_at,
-        actual_anlas: j.actual,
-        cancel_requested: j.cancel_requested === 1, favorite: j.favorite === 1, archived: j.archived === 1,
-        result: j.result ? JSON.parse(j.result) : null,
-      })
-      if (view['result'] instanceof Object && 'assets' in (view['result'] as Rec)) view['assets'] = (view['result'] as Rec)['assets']
-      return view
-    })
+    const items = sorted.slice(offset, offset + limit).map(jobView)
     return { items, total: filtered.length, offset, limit }
   }
 

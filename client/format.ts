@@ -1,3 +1,11 @@
+export const SIZE_PRESETS: Array<[string, number, number]> = [
+  ['竖版 832×1216', 832, 1216],
+  ['方形 1024×1024', 1024, 1024],
+  ['横版 1216×832', 1216, 832],
+  ['宽屏 1344×768 (16:9)', 1344, 768],
+  ['小图 512×768 (速览)', 512, 768],
+]
+
 export function modelLabel(value: unknown): string {
   const model = String(value ?? '')
   return ({ 'nai-diffusion-5-full': 'V5 Full', 'nai-diffusion-5-curated': 'V5 Curated', 'nai-diffusion-4-5-full': 'V4.5 Full', 'nai-diffusion-4-5-curated': 'V4.5 Curated' } as Record<string, string>)[model] ?? model
@@ -5,7 +13,7 @@ export function modelLabel(value: unknown): string {
 
 export function operationLabel(value: unknown): string {
   const operation = String(value ?? '')
-  return ({ generate: '文生图', img2img: '图生图', enhance: '图像增强', upscale: '图像放大', augment: '导演工具', inpaint: '局部重绘', reference_generate: '参考图生成', encode_vibe: 'Vibe 编码', prepare_image: '画布准备' } as Record<string, string>)[operation] ?? operation
+  return ({ generate: '文生图', img2img: '图生图', enhance: '图像增强', upscale: '图像放大', augment: '导演工具', inpaint: '局部重绘', outpaint: '扩图', reference_generate: '参考图生成', encode_vibe: 'Vibe 编码', prepare_image: '画布准备' } as Record<string, string>)[operation] ?? operation
 }
 
 export function dateTimeLabel(value: unknown): string {

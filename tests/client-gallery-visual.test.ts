@@ -110,6 +110,24 @@ describe('gallery filters and preferences', () => {
 })
 
 describe('gallery image reuse semantics', () => {
+  it('优先使用实际成图的尺寸、输出路径和执行接口', async () => {
+    const job = { id: 'job-upscale', operation: 'upscale', status: 'completed', request: { width: 512, height: 768 },
+      result: { endpoint_id: 'relay', artifact_paths: ['D:/output/large.png'] },
+      assets: [{ id: 'large', mime: 'image/png', width: 1024, height: 1536, path: 'D:/assets/copy.png' }] }
+    vi.mocked(api).mockResolvedValue({ items: [job], total: 1 } as any)
+    const ui = harness()
+    const state = { settings: { nai_endpoints: [{ id: 'relay', name: '图像站点' }] }, draft: { id: 'main' } } as unknown as WorkbenchState
+    ui.render(GalleryPanel, { state }); ui.effects(); await settle()
+    const card = nodes(ui.render(GalleryPanel, { state })).find(n => n.props?.className === 'cell')!
+    expect(text(card)).not.toContain('V5')
+    card.props.onClick()
+    const component = nodes(ui.render(GalleryPanel, { state })).find(n => n.type?.name === 'JobPreview')!
+    const detail = text(harness().render(component.type, component.props))
+    expect(detail).toContain('图像站点')
+    expect(detail).toContain('1024×1536')
+    expect(detail).toContain('D:/output/large.png')
+    ui.cleanup()
+  })
   it('replaces only the base image and preserves the current creative request', async () => {
     const current = { prompt: 'keep this prompt', negative_prompt: 'keep this negative', model: 'nai-diffusion-5-full', steps: 19 }
     const view = await preview(async () => ({ opened: true }), current)

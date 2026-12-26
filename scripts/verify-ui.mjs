@@ -108,7 +108,11 @@ async function fixturePage(viewport, theme) {
     }
     if (path === '/inspiration/detail') return json({ id: url.searchParams.get('id'), source: url.searchParams.get('source'), title: 'AITag detail', prompt: 'original recipe, forest', negativePrompt: 'blur', promptKind: 'original', needsDetail: false, previewUrl: 'https://i.pximg.net/verification.jpg', characters: [{ prompt: 'traveler, cape' }] })
     if (path === '/inspiration/image') return route.fulfill({ contentType: 'image/png', body: bitmap })
-    if (path === '/credits') return json({ active: true, tier: 3, anlas: { total: 1200 }, v5_usage_summary: { remaining_percent: 85 } })
+    if (path === '/credits' || path === '/settings/test') {
+      const credits = { active: true, tier: 3, anlas: { total: 1200 }, remaining_points: 37, v5_usage_summary: { remaining_percent: 21.624885684775478 } }
+      if (path === '/settings/test') return json({ ok: true, credits, allowance: null })
+      return json({ ...credits, endpoints: [{ ...fixture.settings.nai_endpoints[0], active: true, ok: true, credits }] })
+    }
     if (path === '/draft' && method === 'PATCH') {
       if (fixture.nextSaveStatus) { const status = fixture.nextSaveStatus; fixture.nextSaveStatus = 0; fixture.expectedHttpFailures.push({ status, url: req.url(), observed: false }); return json({ error: status === 409 ? '草稿版本冲突，请核对后重试' : '测试保存暂时失败' }, status) }
       if (body.base_revision !== fixture.draft.revision) return json({ error: '草稿版本冲突，请核对后重试' }, 409)
@@ -212,10 +216,24 @@ async function fixturePage(viewport, theme) {
       return json({ prompt: entry?.kind === 'branch' ? [parent?.data.prompt, entry.data.prompt].filter(Boolean).join(', ') : entry?.data.prompt ?? '', negative_prompt: '' })
     }
     if (path === '/schedules' && method === 'POST') {
-      const plan = { ...clone(body), id: `browser-plan-${fixture.schedules.length}`, revision: 0 }
+      const plan = { ...clone(body), id: `browser-plan-${fixture.schedules.length}`, revision: 0, status: body.active ? 'active' : 'paused',
+        prompt: body.instruction ?? body.fixed_prompt, timeZone: body.timezone, updatedAt: '2030-01-01T00:00:00Z' }
       fixture.schedules.push(plan); return json(plan)
     }
-    if (path === '/schedules') return json(fixture.schedules)
+    if (path.startsWith('/schedules/') && method === 'PUT') {
+      const plan = fixture.schedules.find(row => path === '/schedules/' + row.id)
+      plan.lastEdit = clone(body)
+      Object.assign(plan, body)
+      return json(plan)
+    }
+    if (path === '/schedules') return json({ available: true, tasks: fixture.schedules.filter((plan) => plan.title), legacy: fixture.schedules.filter((plan) => !plan.title) })
+    if (path === '/schedules/delivered-once/history') {
+      if (fixture.historyError) {
+        fixture.expectedHttpFailures.push({ status: 503, url: req.url(), observed: false })
+        return json({ error: '暂时无法读取投递记录' }, 503)
+      }
+      return json({ records: [{ deliveredAt: '2030-01-01T00:00:00Z', targetSessionId: 'night-sky' }] })
+    }
     if (path.startsWith('/schedules/') && path.endsWith('/runs')) return json([])
     if (path === '/settings' && method === 'PUT') {
       (fixture.settingsWrites ??= []).push(clone(body))
@@ -259,10 +277,22 @@ async function fixturePage(viewport, theme) {
     }
     if (path === '/settings') return json(fixture.settings)
     if (path === '/settings/ai-channel') return json({ providers: [], default_selection: {}, available: true })
+    if (path === '/recover') {
+      const request = { ...clone(fixture.draft.request), prompt: 'Recovered from PNG', seed: 0 }
+      return json({ ready_to_reuse: !fixture.partial, request, operation: fixture.partial ? 'img2img' : 'generate',
+        unknown_fields: fixture.partial ? ['image_path'] : [], unsupported_fields: [] })
+    }
     if (path === '/validate') return json({ valid: true, warnings: [], resolved_request: body.request })
     if (path === '/quote') return json({ valid: true, estimated_anlas: 0, balance: 1200, within_budget: true, notes: [] })
+    if (path === '/quote-batch') {
+      fixture.preview = body
+      return json({ count: body.count, rows: body.variants.map(() => ({ count: 1, estimated_anlas: 0, warnings: [], v5: { remaining_percent: 75 } })), estimated_anlas: 0, balance: 1200, endpoint: { free_mode: 'opus' }, notes: [] })
+    }
     if (path === '/jobs' && method === 'GET') return json(fixture.jobs)
-    if (path === '/jobs' && method === 'POST') return json({ jobs: [{ id: 'mock-only-generation', status: 'queued' }] })
+    if (path === '/jobs' && method === 'POST') {
+      (fixture.submissions ??= []).push(body)
+      return json({ jobs: Array.from({ length: body.variants?.length ?? body.count }, (_, i) => ({ id: 'mock-only-' + i, status: 'queued' })) })
+    }
     if (path.startsWith('/jobs/')) return json(fixture.jobs.find((job) => job.id === path.split('/')[2]) ?? fixture.jobs[0])
     errors.push(`Unmocked API route: ${method} ${path}`)
     return json({ error: 'Verification fixture does not implement this route' }, 501)
@@ -304,9 +334,10 @@ try {
         await name.fill('测试中转')
         await base.fill('https://relay.verification.invalid/v1')
         assert.equal(await page.getByLabel('拼车人数 N（V5 额度按 1/N 估算）', { exact: true }).count(), 1)
-        assert.equal(await page.getByLabel('订阅说明（可选，仅展示）', { exact: true }).count(), 1)
+        assert.equal(await page.getByLabel('订阅备注（可选，接口未返回时展示）', { exact: true }).count(), 1)
         await page.getByLabel('拼车人数 N（V5 额度按 1/N 估算）', { exact: true }).fill('4')
-        await page.getByLabel('站点额度查询', { exact: true }).selectOption('huamio')
+        await page.getByLabel('扩展站点额度查询（可选）', { exact: true }).selectOption('custom')
+        await page.getByLabel('站点额度查询地址', { exact: true }).fill('https://relay.verification.invalid/quota')
         assert.equal(await page.getByLabel('站点登录令牌（会过期）', { exact: true }).count(), 1)
         await screenshot(page, `settings-endpoint-editor-${id}`)
         await token.fill('uai-browser-fixture-token')
@@ -320,8 +351,18 @@ try {
         assert.equal(fixture.savedTokens.at(-1), 'uai-browser-fixture-token')
         assert.equal(fixture.settings.token_configured, true)
         assert.equal(fixture.settingsWrites.at(-1).nai_endpoints[0].v5_share, 4)
-        assert.equal(fixture.settingsWrites.at(-1).nai_endpoints[0].quota_kind, 'huamio')
+        assert.equal(fixture.settingsWrites.at(-1).nai_endpoints[0].quota_kind, 'custom')
+        assert.equal(fixture.settingsWrites.at(-1).nai_endpoints[0].quota_url, 'https://relay.verification.invalid/quota')
         await page.getByText('测试中转', { exact: true }).waitFor()
+        await page.getByRole('button', { name: '查额度', exact: true }).click()
+        await page.getByText('37 点', { exact: true }).waitFor()
+        await page.getByText('21.62%', { exact: true }).waitFor()
+        await page.locator('.nai-topbar-actions button').last().click()
+        const creditsDialog = page.getByRole('dialog', { name: '接口额度' })
+        await creditsDialog.getByText('37 点', { exact: true }).waitFor()
+        await creditsDialog.getByText('21.62%', { exact: true }).waitFor()
+        await page.keyboard.press('Escape')
+        assert.equal(await page.getByLabel('跨设备迁移时包含接口与明文令牌').isChecked(), false)
         assert.equal(await page.locator('body').textContent().then((text) => text.includes('uai-browser-fixture-token')), false)
         await screenshot(page, `settings-endpoints-${id}`)
       })
@@ -361,6 +402,7 @@ try {
               const source = originalJobs[index % originalJobs.length]
               return {
                 ...clone(source), id: `masonry-${index + 1}`,
+                assets: source.assets.map(asset => ({ ...asset, width: size[0], height: size[1] })),
                 request: {
                   ...clone(source.request), width: size[0], height: size[1],
                   prompt: `Masonry artwork ${index + 1} — ${size[0]}×${size[1]}`,
@@ -431,6 +473,7 @@ try {
             }
             assert.notEqual(titles[0], titles[1], `Each card must open its own artwork: ${titles.join(' / ')}`)
 
+            await page.getByRole('button', { name: '筛选', exact: true }).click()
             await page.getByLabel('模型', { exact: true }).selectOption('nai-diffusion-5-full')
             await page.getByLabel('从', { exact: true }).fill('2025-03-09')
             await page.waitForTimeout(100)
@@ -465,6 +508,109 @@ try {
           })
         }
         return geometry
+      })
+      if (!smoke && !credentialsOnly) await check(page, `${id}/png-recovery-preview`, async () => {
+        const before = fixture.draft, drafts = [...fixture.drafts]
+        try {
+          await mount(page)
+          await navigate(page, '草稿')
+          await page.getByRole('button', { name: '从 PNG 提取配方' }).click()
+          const dialog = page.getByRole('dialog')
+          const file = dialog.locator('input[type=file]')
+          fixture.partial = true
+          await file.setInputFiles({ name: 'partial.png', mimeType: 'image/png', buffer: bitmap })
+          await dialog.getByText('image_path', { exact: true }).waitFor()
+          await dialog.getByRole('button', { name: /仅用正负提示词/ }).waitFor()
+          assert.equal(fixture.drafts.length, drafts.length)
+          fixture.partial = false
+          await file.setInputFiles({ name: 'recovered.png', mimeType: 'image/png', buffer: bitmap })
+          await dialog.getByRole('button', { name: '按配方新建草稿' }).click()
+          await page.locator('#nai-prompt').waitFor()
+          assert.equal(await page.locator('#nai-prompt').inputValue(), 'Recovered from PNG')
+          assert.equal(fixture.draft.request.seed, 0)
+          assert.notEqual(before.id, fixture.draft.id)
+        } finally {
+          fixture.partial = false; fixture.draft = before; fixture.drafts = drafts
+          await mount(page)
+        }
+      })
+      if (!smoke && !credentialsOnly) await check(page, `${id}/source-drop-paste`, async () => {
+        const before = clone(fixture.draft)
+        try {
+          await mount(page)
+          await page.getByRole('button', { name: '图生图', exact: true }).click()
+          const zone = page.getByRole('group', { name: '源图投放区' })
+          const send = (type, count) => zone.evaluate((node, { type, count, data }) => {
+            const transfer = new DataTransfer()
+            const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+            for (let i = 0; i < count; i++) transfer.items.add(new File([bytes], 'source.png', { type: 'image/png' }))
+            const init = { bubbles: true, cancelable: true }
+            node.dispatchEvent(type === 'paste' ? new ClipboardEvent(type, { ...init, clipboardData: transfer }) : new DragEvent(type, { ...init, dataTransfer: transfer }))
+          }, { type, count, data: bitmap.toString('base64') })
+          const previous = fixture.uploads.length
+          await send('drop', 2)
+          await zone.getByRole('alert').waitFor()
+          assert.equal(fixture.uploads.length, previous)
+          for (const event of ['paste', 'drop']) {
+            await Promise.all([page.waitForResponse((res) => res.url().endsWith('/assets') && res.request().method() === 'POST'), send(event, 1)])
+            await zone.locator('img[src*="upload-' + (fixture.uploads.length - 1) + '"]').waitFor()
+            await saved(page)
+            assert.equal(fixture.draft.request.image_path, fixture.uploads.at(-1).path)
+          }
+          assert.equal(fixture.uploads.length, previous + 2)
+        } finally {
+          Object.assign(fixture.draft, before)
+          await mount(page)
+        }
+      })
+      if (!smoke && !credentialsOnly) await check(page, `${id}/plan-compare-fork`, async () => {
+        const savedDraft = fixture.draft, savedDrafts = [...fixture.drafts]
+        try {
+          await mount(page)
+          const button = (name) => page.getByRole('button', { name, exact: true })
+          await button('参数对照…').click()
+          const dialog = page.getByRole('dialog')
+          const input = dialog.getByLabel('每行一组')
+          await input.fill('5\n15')
+          await dialog.getByText(/第 2 行/).waitFor()
+          assert.equal(await button('应用').isDisabled(), true)
+          await input.fill('5\n7')
+          assert.equal(await dialog.getByLabel('对照种子').inputValue(), 'fixed')
+          await button('应用 2 组').click()
+          await button('编辑对照').click()
+          await input.fill('9')
+          await page.keyboard.press('Escape')
+          const submissions = fixture.submissions?.length ?? 0
+          await button('费用预估').click()
+          await dialog.getByText('2 次生成 · 预计 0 点').waitFor()
+          await page.keyboard.press('Escape')
+          assert.equal(fixture.submissions?.length ?? 0, submissions)
+          await button('逐张生成').click()
+          await page.getByText(/逐张生成：2 次/).waitFor()
+          assert.deepEqual(fixture.submissions.at(-1).variants, [{ scale: 5 }, { scale: 7 }])
+          assert.deepEqual(fixture.preview.variants, fixture.submissions.at(-1).variants)
+          assert.deepEqual(fixture.preview.request, fixture.submissions.at(-1).request)
+          assert.equal(fixture.submissions.at(-1).seed_mode, 'fixed')
+          await navigate(page, '画廊')
+          await page.getByLabel('选择作品 job-2').check()
+          await page.getByLabel('选择作品 job-1').check()
+          await button('对比作品').click()
+          const range = dialog.getByRole('slider')
+          await range.press('ArrowRight')
+          assert.equal(await range.inputValue(), '51')
+          assert.ok((await dialog.locator('.nai-recipe-row').first().textContent()).includes('Coastal greenhouse'))
+          await button('并排').click()
+          await dialog.locator('[data-mode="split"] img').first().waitFor()
+          assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1 && node.querySelector('.nai-modal-body').scrollWidth <= node.querySelector('.nai-modal-body').clientWidth + 1))
+          await button('交换位置').click()
+          await button('用 A 新建草稿').click()
+          await page.locator('#nai-prompt').waitFor()
+          assert.equal(await page.locator('#nai-prompt').inputValue(), fixture.jobs[0].request.prompt)
+          assert.notEqual(fixture.draft.id, savedDraft.id)
+        } finally {
+          fixture.draft = savedDraft; fixture.drafts = savedDrafts
+          await mount(page)
+        }
       })
       if (!smoke && !credentialsOnly) await check(page, `${id}/inspector-original-pixels-wheel-retry-resize`, async () => {
         const originalJobs = fixture.jobs, imageResponses = []
@@ -630,28 +776,29 @@ try {
             assert.equal(fixture.library[0].data.examples.length, 2)
           } finally { release(); fixture.uploadGate = null }
         })
-        await check(page, `${id}/fixed-plan-inherits-parent-identity`, async () => {
+        await check(page, `${id}/fixed-plan-binds-library-branch`, async () => {
           fixture.library.push({ id: 'branch-browser', parent_id: 'character-1', kind: 'branch', name: 'Garden Branch', revision: 0, data: { prompt: 'yellow raincoat', examples: [] } })
           await navigate(page, '定时任务')
-          await page.getByRole('button', { name: '新建计划', exact: true }).click()
-          const dialog = page.getByRole('dialog', { name: '新建计划', exact: true })
-          await dialog.getByLabel('名称', { exact: true }).fill('Inherited fixed browser plan')
-          await dialog.getByLabel('执行模式', { exact: true }).selectOption('fixed')
-          await dialog.getByLabel('固定提示词', { exact: true }).fill('clear garden')
+          await page.getByRole('button', { name: '新建定时生图', exact: true }).click()
+          const dialog = page.getByRole('dialog', { name: '新建 NAI 定时生图（DSH 原生调度）', exact: true })
+          await dialog.getByLabel('任务名称', { exact: true }).fill('Inherited fixed browser plan')
+          await dialog.getByLabel('指令方式', { exact: true }).selectOption('fixed')
+          await dialog.getByLabel('固定正面提示词', { exact: true }).fill('clear garden')
           await dialog.getByLabel('分类子目录', { exact: true }).fill('browser-fixed.v1')
-          await dialog.getByRole('button', { name: '添加角色', exact: true }).click()
-          const picker = page.getByRole('dialog', { name: '从资料库选择角色 / 画风', exact: true })
-          await picker.getByRole('combobox').selectOption('')
+          await dialog.getByRole('button', { name: '分支', exact: true }).click()
+          const picker = page.getByRole('dialog', { name: '选择资料库条目', exact: true })
+          assert.equal(await picker.getByRole('combobox').inputValue(), 'branch')
           await picker.getByRole('button', { name: /Garden Branch/ }).click()
           await picker.waitFor({ state: 'hidden' })
+          await dialog.getByLabel('启用', { exact: true }).uncheck()
           await dialog.getByRole('button', { name: '保存', exact: true }).click()
           await dialog.waitFor({ state: 'hidden' })
           const plan = fixture.schedules.at(-1)
-          assert.equal(plan.enabled, false)
-          assert.equal(plan.request.prompt, 'clear garden')
+          assert.equal(plan.active, false)
+          assert.equal(plan.fixed_prompt, 'clear garden')
           assert.equal(plan.output_subdir, 'browser-fixed.v1')
-          assert.equal(plan.request.characters[0].prompt, 'girl, green hair, gardening apron, yellow raincoat')
-          assert.deepEqual(plan.ai_recipe.library_refs, ['branch-browser'])
+          assert.equal(plan.mode, 'fixed')
+          assert.deepEqual(plan.library_refs, ['branch-browser'])
         })
         await check(page, `${id}/library-save-edited-content-before-apply`, async () => {
           await navigate(page, '资料库')
@@ -686,9 +833,14 @@ try {
           try {
             await mount(page); await navigate(page, '画廊')
             await page.waitForFunction(() => document.querySelectorAll('.nai-gallery .cell').length === 48)
+            await page.getByLabel('选择作品 pagination-0', { exact: true }).check()
             stage = 'second page'
             await page.getByRole('button', { name: '下一页', exact: true }).click()
             await page.waitForFunction(() => document.querySelectorAll('.nai-gallery .cell').length === 1)
+            await page.getByLabel('选择作品 pagination-48').check()
+            await page.getByRole('button', { name: '对比作品' }).click()
+            await page.getByRole('slider').waitFor()
+            await page.keyboard.press('Escape')
             stage = 'archive last item'
             await page.getByRole('button', { name: '选择本页', exact: true }).click()
             await page.getByRole('button', { name: '归档所选', exact: true }).click()
@@ -734,22 +886,94 @@ try {
       })
       if (!smoke && !credentialsOnly) await check(page, `${id}/schedule-directory-ai-mode-and-clear`, async () => {
         await navigate(page, '定时任务')
-        await page.getByRole('button', { name: '新建计划', exact: true }).click()
-        const editor = page.getByRole('dialog', { name: '新建计划', exact: true })
+        await page.getByRole('button', { name: '新建定时生图', exact: true }).click()
+        const editor = page.getByRole('dialog', { name: '新建 NAI 定时生图（DSH 原生调度）', exact: true })
         const directory = editor.getByLabel('分类子目录', { exact: true })
         await directory.fill('browser-ai.v1')
-        await editor.getByLabel('执行模式', { exact: true }).selectOption('fixed')
+        await editor.getByLabel('指令方式', { exact: true }).selectOption('fixed')
         assert.equal(await directory.inputValue(), 'browser-ai.v1')
-        await editor.getByLabel('执行模式', { exact: true }).selectOption('ai')
+        await editor.getByLabel('指令方式', { exact: true }).selectOption('ai')
         assert.equal(await directory.inputValue(), 'browser-ai.v1')
         await directory.fill('')
-        await editor.getByLabel('创作要求（每次唤醒 AI 重新编写）', { exact: true }).fill('A male character portrait')
+        await editor.getByLabel('启用', { exact: true }).uncheck()
+        await editor.getByLabel('创作要求（每次触发由 DSH 当前模型构思提示词）', { exact: true }).fill('A male character portrait')
         await editor.getByRole('button', { name: '保存', exact: true }).click()
         await editor.waitFor({ state: 'hidden' })
         const plan = fixture.schedules.at(-1)
-        assert.equal(plan.output_subdir, null)
-        assert.equal(plan.execution_mode, 'ai')
-        assert.equal(plan.enabled, false)
+        assert.equal(plan.output_subdir, undefined)
+        assert.equal(plan.mode, 'ai')
+        assert.equal(plan.active, false)
+      })
+      if (!smoke && !credentialsOnly) await check(page, `${id}/schedule-weekly-edit`, async () => {
+        await navigate(page, '定时任务')
+        await page.getByRole('button', { name: '新建定时生图', exact: true }).click()
+        const editor = page.getByRole('dialog', { name: /新建 NAI 定时生图/ })
+        await editor.getByLabel('任务名称', { exact: true }).fill('周日海岸')
+        await editor.getByLabel('调度节奏', { exact: true }).selectOption('weekly')
+        await editor.getByRole('button', { name: '周日', exact: true }).click()
+        await editor.getByLabel('创作要求（每次触发由 DSH 当前模型构思提示词）', { exact: true }).fill('coast')
+        await editor.getByRole('button', { name: '保存', exact: true }).click()
+        await editor.waitFor({ state: 'hidden' })
+        const plan = fixture.schedules.at(-1)
+        assert.ok(plan.weekdays.includes(7) && !plan.weekdays.includes(0))
+        const card = page.getByRole('group', { name: '周日海岸', exact: true })
+        await card.getByText(/周日 09:00/).waitFor()
+        await card.getByRole('button', { name: '编辑', exact: true }).click()
+        const edit = page.getByRole('dialog', { name: /编辑 DSH 定时任务/ })
+        await edit.getByLabel('任务名称', { exact: true }).fill('海边晨光')
+        await edit.getByRole('button', { name: '保存', exact: true }).click()
+        await edit.waitFor({ state: 'hidden' })
+        assert.deepEqual(plan.lastEdit, { title: '海边晨光', expected_updated_at: plan.updatedAt })
+      })
+      if (!smoke && !credentialsOnly) await check(page, `${id}/schedule-fixed-size-endpoint`, async () => {
+        await navigate(page, '定时任务')
+        await page.getByRole('button', { name: '新建定时生图', exact: true }).click()
+        const editor = page.getByRole('dialog', { name: /新建 NAI 定时生图/ })
+        const field = name => editor.getByLabel(name, { exact: true })
+        await field('任务名称').fill('极光观测站')
+        await field('指令方式').selectOption('fixed')
+        await field('固定正面提示词').fill('aurora')
+        await field('固定负面提示词（可选）').fill('clouds')
+        await field('V5 档位').selectOption('medium')
+        await field('固定负面提示词（可选）').waitFor({ state: 'hidden' })
+        await field('尺寸').selectOption('512x768')
+        await field('种子').fill('0')
+        const relay = fixture.settings.nai_endpoints.find(ep => ep.name === '测试中转')
+        assert.ok(relay?.id)
+        await field('指定接口（可选）').selectOption(relay.id)
+        await field('启用').uncheck()
+        await editor.getByRole('button', { name: '保存', exact: true }).click()
+        await editor.waitFor({ state: 'hidden' })
+        const plan = fixture.schedules.at(-1)
+        assert.deepEqual([plan.width, plan.height, plan.seed, plan.endpoint, plan.v5_tier], [512, 768, 0, relay.id, 'medium'])
+        assert.equal(plan.fixed_negative_prompt, undefined)
+      })
+      if (!smoke && !credentialsOnly) await check(page, `${id}/schedule-delivery-and-history`, async () => {
+        const row = { id: 'delivered-once', title: '雪山单次投递', kind: 'at', status: 'ended', executionActive: true,
+          scheduledAt: '2030-01-01T00:00:00Z', lastDelivery: { deliveredAt: '2030-01-01T00:00:00Z' } }
+        fixture.schedules.push(row)
+        const refresh = page.getByRole('button', { name: '刷新', exact: true })
+        await refresh.click()
+        const card = page.getByRole('group', { name: row.title, exact: true })
+        await card.getByText('会话执行中').waitFor()
+        assert.equal(await card.getByText('计划已结束').count(), 0)
+        assert.ok(await card.getByRole('button', { name: '立即执行' }).isDisabled())
+        row.executionActive = false
+        await refresh.click()
+        await card.getByText('计划已结束').waitFor()
+        const history = card.getByRole('button', { name: '投递记录' })
+        const dialog = page.getByRole('dialog', { name: /投递记录/ })
+        fixture.historyError = true
+        await history.click()
+        await dialog.getByText(/暂时无法读取投递记录/).waitFor()
+        await page.keyboard.press('Escape')
+        await dialog.waitFor({ state: 'hidden' })
+        fixture.historyError = false
+        await history.click()
+        await dialog.getByText('已投递', { exact: true }).waitFor()
+        await dialog.getByText(/night-sky/).waitFor()
+        await page.keyboard.press('Escape')
+        await dialog.waitFor({ state: 'hidden' })
       })
       if (!smoke && !credentialsOnly) await check(page, `${id}/medium-model-transition-and-directory`, async () => {
         await navigate(page, '创作')

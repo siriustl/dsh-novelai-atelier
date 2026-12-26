@@ -74,7 +74,7 @@ function apply(ctx: ClientContext): void {
         order: 30,
         icon: AtelierGuideIcon,
         title: () => 'NovelAI 生图工作台',
-        description: () => '提示词、参考、队列、画廊、资料库与定时任务。生成与编辑在对话中由 nai_* 工具完成。',
+        description: () => '用 NovelAI 画角色、换装或局部重绘。可以上传参考图，保存角色和画师组合，从画廊继续改图。',
       }],
     })
     return asDispose(dispose)

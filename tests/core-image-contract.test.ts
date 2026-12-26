@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileRequest, GenerationRequestSchema } from '../src/core/models.ts'
 import { normalizeRequest } from '../src/core/normalize.ts'
-import { prepareOperation } from '../src/core/operations.ts'
+import { Img2ImgRequestSchema, OutpaintRequestSchema, prepareOperation } from '../src/core/operations.ts'
 import { encodePng } from '../src/core/png.ts'
 import { recoverRequest } from '../src/core/recovery.ts'
 import { redactBinaryPayload } from '../src/core/service.ts'
@@ -17,6 +17,19 @@ function temporary(): string {
   roots.push(root)
   return root
 }
+
+it('文生图使用默认画幅，图像操作省略宽高时保留源图的尺寸语义', () => {
+  const data = { prompt: 'portrait', image_path: 'portrait.png' }
+  expect(GenerationRequestSchema.parse(data)).toMatchObject({ width: 832, height: 1216 })
+  for (const schema of [Img2ImgRequestSchema, OutpaintRequestSchema]) {
+    const auto = schema.parse(data)
+    expect(auto).not.toHaveProperty('width')
+    expect(auto).not.toHaveProperty('height')
+    const size = { width: 512, height: 768 }
+    expect(schema.parse({ ...data, ...size })).toMatchObject(size)
+    expect(schema.safeParse({ ...data, ...size, width: 511 }).success).toBe(false)
+  }
+})
 
 it('flattens character tags before the rendered Text block', () => {
   const request = GenerationRequestSchema.parse({ prompt: 'scenery, Text: Hello', flat_prompt: true,

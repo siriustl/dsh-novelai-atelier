@@ -86,7 +86,10 @@ export class Worker {
         result = await this.runner(structuredClone(job))
       } catch (error) {
         if (error instanceof JobNotSubmitted || error instanceof NovelAINotSubmitted) {
-          return this.finish(job['id'] as string, { error: (error as Error).message, notSubmitted: true, now: now ?? null })
+          return this.finish(job['id'] as string, {
+            error: error.message, notSubmitted: true, now: now ?? null,
+            result: error instanceof NovelAINotSubmitted ? error.partialResult : undefined,
+          })
         }
         const message = (error as Error).name === 'NovelAIError'
           ? (error as Error).message

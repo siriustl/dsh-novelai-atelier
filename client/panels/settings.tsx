@@ -3,7 +3,7 @@ import type { WorkbenchState } from '../shell.tsx'
 import { R, h, Button, Card, Field, ErrorBox, OkBox, Select } from '../ui.tsx'
 import { api, API_BASE, saveBlob, type Rec } from '../api.ts'
 import { Icon } from '../icons.tsx'
-import { dateTimeLabel } from '../format.ts'
+import { CreditDetails } from '../credits.tsx'
 
 /** Same host rule the backend uses; kept local so the client bundle stays Node-free. */
 function officialHost(value: string): boolean {
@@ -19,6 +19,7 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
   const [busy, setBusy] = r.useState('')
   const [restorePreview, setRestorePreview] = r.useState<Rec | null>(null)
   const [restoreFile, setRestoreFile] = r.useState<File | null>(null)
+  const [withCredentials, setWithCredentials] = r.useState(false)
   const [editingId, setEditingId] = r.useState<string | null>(null)
   const [draft, setDraft] = r.useState<Rec | null>(null)
   const saveTail = r.useRef<Promise<unknown>>(Promise.resolve())
@@ -35,6 +36,7 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
       try {
         await api('/settings', 'PUT', captured)
         await state.refresh()
+        if (patch.nai_endpoints) setProbes({})
         if (version === saveVersion.current) setOkMsg(message)
         return true
       } catch (e) { setError((e as Error).message); return false }
@@ -44,7 +46,8 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
     return work
   }
   const testEndpoint = async (id: string): Promise<void> => {
-    setBusy('nai:' + id); setError(null)
+    setBusy('nai:' + id); setError(null); setOkMsg(null)
+    setProbes((current) => ({ ...current, [id]: undefined }))
     try {
       const result = await api<Rec>('/settings/test', 'POST', { target: 'nai', endpoint_id: id })
       setProbes((current) => ({ ...current, [id]: { credits: result['credits'] as Rec, allowance: (result['allowance'] ?? null) as Rec | null } }))
@@ -91,19 +94,12 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
     const id = String(item['id'])
     const probe = probes[id] as { credits?: Rec; allowance?: Rec | null } | undefined
     const credits = probe?.credits
-    const allowance = probe?.allowance
     const freeMode = String(item['free_mode'] ?? 'none')
     const freeLabel = item['official'] ? '官方判定' : freeMode === 'opus' ? '小图免费' : '按量计费'
     const share = Number(item['v5_share'] ?? 1)
     const quotaKind = String(item['quota_kind'] ?? 'none')
     const subNote = String(item['subscription_note'] ?? '').trim()
-    const hasApiSub = credits?.['active'] === true || Number(credits?.['tier'] ?? 0) > 0
-    const apiExpires = Number(credits?.['expires_at'] ?? 0) > 0 ? dateTimeLabel(Number(credits?.['expires_at'])) : ''
-    const apiSubLabel = credits?.['active'] === true
-      ? (Number(credits?.['tier'] ?? 0) >= 3 ? 'Opus · 生效中' : `Tier ${String(credits?.['tier'] ?? '—')} · 生效中`)
-      : `Tier ${String(credits?.['tier'] ?? '—')} · 未生效`
-    const usage = credits?.['v5_usage_summary'] as Rec | undefined
-    const hasApiUsage = Boolean(usage && usage['remaining_percent'] != null)
+    const subStatus = credits ? h(CreditDetails, { endpoint: item, credits, allowance: probe?.allowance }) : null
     return h('div', { key: id, style: { border: '1px solid var(--nai-border, #2a2a35)', borderRadius: 8, padding: 10, marginBottom: 8 } },
       h('div', { className: 'nai-row', style: { gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
         h('input', {
@@ -137,28 +133,7 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
         !item['official'] && subNote ? h('span', null, `备注：${subNote}`) : null,
         !item['official'] && item['subscription_expires'] ? h('span', null, `到期备注：${String(item['subscription_expires'])}`) : null,
       ),
-      probe ? h('div', { className: 'nai-kv', style: { marginTop: 6 } },
-        h('span', { className: 'k' }, 'Anlas 余额'), h('span', null, String((credits?.['anlas'] as Rec | undefined)?.['total'] ?? '查询失败')),
-        h('span', { className: 'k' }, '订阅'),
-        h('span', null, item['official']
-          ? apiSubLabel
-          : hasApiSub
-            ? (subNote ? `${apiSubLabel}（${subNote}）` : apiSubLabel)
-            : (subNote || '未填写')),
-        h('span', { className: 'k' }, '到期'),
-        h('span', null, item['official']
-          ? (apiExpires || '—')
-          : (apiExpires || String(item['subscription_expires'] ?? '') || '—')),
-        hasApiUsage ? h('span', { className: 'k' }, 'V5 余量') : null,
-        hasApiUsage ? h('span', null, `${String(usage!['remaining_percent'])}%${Number(usage!['purchased_percent'] ?? 0) > 0 ? `（含购买 ${String(usage!['purchased_percent'])}%）` : ''}`) : null,
-        allowance?.ok ? h('span', { className: 'k' }, '站点 V5 余量') : null,
-        allowance?.ok ? h('span', null,
-          `${String(allowance['percent'] ?? '-')}%（${String(allowance['available_images'] ?? '-')} / ${String(allowance['capacity_images'] ?? '-')} 张${allowance['share_count'] ? `，${String(allowance['share_count'])} 人拼车` : ''}）`) : null,
-        !hasApiUsage && allowance && allowance['ok'] !== true ? h('span', { className: 'k' }, '站点额度') : null,
-        !hasApiUsage && allowance && allowance['ok'] !== true ? h('span', null, String(allowance['note'] ?? '不可用')) : null,
-        !hasApiUsage && quotaKind !== 'none' && !allowance ? h('span', { className: 'k' }, '站点额度') : null,
-        !hasApiUsage && quotaKind !== 'none' && !allowance ? h('span', null, '未配置站点登录令牌') : null,
-      ) : null,
+      subStatus,
     )
   })
   const endpointEditor = (): Rec | null => {
@@ -169,7 +144,7 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
       h('div', { className: 'nai-grid', style: { gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))' } },
         Field({ label: '名称' }, h('input', { value: String(draft['name'] ?? ''), placeholder: '例如：中转接口', onInput: (e: Rec) => setDraft({ ...draft, name: (e.target as HTMLInputElement).value }) })),
         Field({ label: 'API 地址' }, h('input', { value: String(draft['base_url'] ?? ''), placeholder: 'https://image.novelai.net 或 https://api.example.com/v1', onInput: (e: Rec) => setDraft({ ...draft, base_url: (e.target as HTMLInputElement).value }) })),
-        Field({ label: '令牌（留空表示不修改）' }, h('input', { type: 'password', value: String(draft['token'] ?? ''), placeholder: 'pst-… 或中转 key', autoComplete: 'off', onInput: (e: Rec) => setDraft({ ...draft, token: (e.target as HTMLInputElement).value }) })),
+        Field({ label: '令牌（留空表示不修改）', hint: '工作台在本机以明文保存接口令牌。' }, h('input', { type: 'password', value: String(draft['token'] ?? ''), placeholder: 'pst-… 或中转 key', autoComplete: 'off', onInput: (e: Rec) => setDraft({ ...draft, token: (e.target as HTMLInputElement).value }) })),
         Field({ label: '拼车人数 N（V5 额度按 1/N 估算）' }, h('input', { type: 'number', min: 1, max: 64, step: 1, value: Number(draft['v5_share'] ?? 1), onInput: (e: Rec) => setDraft({ ...draft, v5_share: Number((e.target as HTMLInputElement).value) }) })),
         Field({ label: '扩展站点额度查询（可选）', hint: '若该接口 /user/subscription 已直接返回 V5 百分比与到期日，保持「自动」即可，无需额外配置。' }, Select({
           value: quotaKind === 'none' ? 'none' : 'custom',
@@ -199,13 +174,14 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
   const exportBackup = async (): Promise<void> => {
     setBusy('backup-export'); setError(null); setOkMsg(null)
     try {
-      const res = await fetch(API_BASE + '/backups/export', { headers: { 'X-Workbench-Request': '1' } })
+      const res = await fetch(API_BASE + '/backups/export' + (withCredentials ? '' : '?credentials=omit'), { headers: { 'X-Workbench-Request': '1' } })
       if (!res.ok) throw new Error(await res.text() || `HTTP ${res.status}`)
       const blob = await res.blob()
       const name = res.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/u)?.[1]
         ?? `atelier-backup-${new Date().toISOString().slice(0, 19).replace(/[:T]/gu, '-')}.zip`
       saveBlob(blob, name)
-      setOkMsg('备份已导出（含接口令牌，请妥善保管）')
+      setOkMsg(withCredentials ? '迁移备份已导出，请妥善保管接口令牌' : '备份已导出，未包含接口配置')
+      setWithCredentials(false)
     } catch (e) { setError((e as Error).message) } finally { setBusy('') }
   }
   const pickRestore = async (file: File): Promise<void> => {
@@ -225,7 +201,8 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
       data.append('file', restoreFile)
       const result = await api<Rec>('/backups/restore', 'POST', data)
       setRestorePreview(null); setRestoreFile(null)
-      setOkMsg(`恢复完成。上一份备份已自动保存：${String(result['previous_backup'] ?? '-')}；队列已暂停，请在创作页核对后恢复。`)
+      setProbes({})
+      setOkMsg(`恢复完成，上一份备份位于 ${String(result['previous_backup'] ?? '-')}。队列已暂停，请在创作页核对后恢复。`)
       await state.refresh()
     } catch (e) { setError((e as Error).message) } finally { setBusy('') }
   }
@@ -235,7 +212,7 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
     OkBox({ text: okMsg }),
     Card({ title: 'NovelAI 接口' },
       h('p', { style: { margin: '0 0 8px', color: 'var(--nai-faint)', fontSize: 12 } },
-        '可保存多条官方或中转接口，列表顺序即优先级。Agent 默认使用首条启用接口，也可用 endpoint 参数指定；单条失败不会自动切换。'),
+        '生成使用标有「Agent 默认」的接口。也可用 endpoint 指定接口。请求失败时不会自动切换。'),
       ...endpointRows(),
       endpointEditor(),
       h('div', { className: 'nai-row', style: { marginTop: 8 } },
@@ -253,7 +230,7 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
               if (value !== String(settings['output_directory'] ?? '')) void save({ output_directory: value }, '已保存输出目录')
             },
           })),
-        Field({ label: '代理地址（可选，所有接口共用）' },
+        Field({ label: '代理地址（可选，所有接口共用）', hint: '支持 HTTP、HTTPS 和 SOCKS5，例如 socks5://127.0.0.1:1080' },
           h('input', {
             key: `proxy:${String(settings['proxy_url'] ?? '')}`,
             defaultValue: String(settings['proxy_url'] ?? ''),
@@ -271,7 +248,10 @@ export function SettingsPanel({ state }: { state: WorkbenchState }): Rec {
       h('p', { style: { margin: '8px 0 0', color: 'var(--nai-faint)', fontSize: 12 } }, '仅重试读取或确认未提交的请求；生成结果不明时不会重新提交。')),
     Card({ title: '备份与恢复（整库快照）' },
       h('p', { style: { margin: '0 0 8px', color: 'var(--nai-faint)', fontSize: 12 } },
-        '导出全量工作台快照（含接口令牌、草稿、资料库与图片）；恢复时自动备份当前数据、保留本机代理并暂停队列，不影响 DSH 原生定时任务。'),
+        '备份含草稿、资料库、图片和历史记录。恢复时自动备份当前数据、保留本机代理并暂停队列，不影响 DSH 原生定时任务。'),
+      h('label', { className: 'nai-row', style: { fontSize: 12, marginBottom: 10 } },
+        h('input', { type: 'checkbox', checked: withCredentials, disabled: busy !== '', onChange: (e: Rec) => setWithCredentials(e.target.checked) }),
+        '跨设备迁移时包含接口与明文令牌'),
       h('div', { className: 'nai-row', style: { marginBottom: 8 } },
         Button({ icon: 'download', onClick: () => void exportBackup(), disabled: busy !== '' }, busy === 'backup-export' ? '正在打包…' : '导出备份'),
         h('label', { className: 'nai-btn', style: { cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 } },

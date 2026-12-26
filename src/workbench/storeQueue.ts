@@ -4,7 +4,7 @@ import type { Store, Rec } from './store.ts'
 import type { JobRow } from './storeDoc.ts'
 import { ConflictError, KeyError, encode, integer, money, nowStamp, randomId, timestamp, asUtc } from './util.ts'
 
-function jobView(row: JobRow): Rec {
+export function jobView(row: JobRow): Rec {
   const job = JSON.parse(row.snapshot) as Rec
   Object.assign(job, {
     id: row.id, batch_id: row.batch_id, schedule_id: row.schedule_id, status: row.status, error: row.error,
@@ -162,7 +162,7 @@ export function applyStoreQueue(store: Store): void {
       if (['running', 'needs_review', 'budget_blocked'].includes(row.status)) {
         const result = row.result ? JSON.parse(row.result) as Rec : null
         row.status = Array.isArray(result?.['artifact_paths']) && result['artifact_paths'].length > 0 ? 'completed' : 'failed'
-        if (row.status === 'failed') row.error = '上次生成未完成；不会自动重新提交，可直接开始新的生成'
+        if (row.status === 'failed') row.error = '上次生成中断，未自动重新提交。再次生成前请核对回执和已有图片。'
         row.updated_at = stamp; row.finished_at ??= stamp; count++
       }
       row.reserved = 0

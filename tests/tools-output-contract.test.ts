@@ -167,6 +167,26 @@ describe('public tools through the real SDK output contract', () => {
     } finally { await f.dispose() }
   })
 
+  it('默认接口查询失败时仍保留其身份，其他接口的额度独立显示', async () => {
+    const f = await fixture()
+    try {
+      f.wb.settings.save({ nai_endpoints: [
+        { name: '默认', base_url: 'https://first.example/v1', token: 'token-first-1111' },
+        { name: '备用', base_url: 'https://second.example/v1', token: 'token-second-2222' },
+      ] })
+      const first = f.wb.settings.target().id
+      vi.spyOn(f.wb.executor, 'credits').mockImplementation(async (_, id) => {
+        if (id === first) throw new Error('接口不可用')
+        return { active: false, tier: 0, expires_at: 0, anlas: { total: 7, subscription: 0, purchased: 7 }, perks: {}, v5_usage: null, v5_usage_summary: null }
+      })
+      const report = success(await f.run('nai_check_credits'))
+      expect(report).toMatchObject({ active_endpoint: first, endpoints: [
+        { id: first, active: true, ok: false, error: '接口不可用' },
+        { active: false, ok: true, credits: { anlas: { total: 7 } } },
+      ] })
+    } finally { await f.dispose() }
+  })
+
   it('keeps credit and quote payloads lean and honors endpoint from request', async () => {
     const f = await fixture()
     try {

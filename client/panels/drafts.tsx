@@ -3,12 +3,14 @@ import type { WorkbenchState } from '../shell.tsx'
 import { R, h, Button, Card, Field, Modal, ErrorBox, OkBox, Empty, keyboardActivate } from '../ui.tsx'
 import { api, type Rec } from '../api.ts'
 import { clearPendingDraft } from '../draft-cache.ts'
+import { ImportPng } from './import-png.tsx'
 
 export function DraftsPanel({ state }: { state: WorkbenchState }): Rec {
   const r = R()
   const [drafts, setDrafts] = r.useState<Rec[]>([])
   const [versions, setVersions] = r.useState<{ id: string; items: Rec[] }>({ id: '', items: [] })
   const [versionOpen, setVersionOpen] = r.useState(false)
+  const [importOpen, setImportOpen] = r.useState(false)
   const [versionName, setVersionName] = r.useState('')
   const [error, setError] = r.useState<string | null>(null)
   const [message, setMessage] = r.useState<string | null>(null)
@@ -91,6 +93,7 @@ export function DraftsPanel({ state }: { state: WorkbenchState }): Rec {
     ErrorBox({ error }), OkBox({ text: message }),
     h('div', { className: 'nai-row', style: { marginBottom: 10 } },
       Button({ icon: 'plus', disabled: busy, onClick: () => void create() }, '新建草稿'),
+      Button({ icon: 'image', disabled: busy, onClick: () => setImportOpen(true) }, '从 PNG 提取配方'),
       Button({ icon: 'copy', disabled: busy, onClick: () => void copy(state.draft!) }, '复制当前'),
       Button({ icon: 'edit', disabled: busy, onClick: () => void rename(state.draft!) }, '重命名当前'),
       Button({ icon: 'save', disabled: busy, onClick: () => setVersionOpen(true) }, '保存命名版本'),
@@ -101,6 +104,7 @@ export function DraftsPanel({ state }: { state: WorkbenchState }): Rec {
         await state.refresh()
       }) }, '重置当前'),
     ),
+    importOpen ? h(ImportPng, { state, onClose: () => setImportOpen(false) }) : null,
     h('div', { className: 'nai-list' }, drafts.map((draft) =>
       h('div', {
         className: 'item' + (String(draft['id']) === activeId ? ' selected' : ''),

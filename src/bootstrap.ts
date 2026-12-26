@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import type { Workbench } from './workbench/app.ts'
-import { registerTools } from './tools.ts'
+import { registerTools, scopedToolCount } from './tools.ts'
 import { registerPromptingSkill } from './runtime.ts'
 
 export const ACTIVATION_KEY = 'dsh-novelai-atelier.agent-tools.v1'
@@ -71,8 +71,7 @@ export async function registerOnDemandTools(ctx: Context, wb: Workbench): Promis
     }
     return agent
   }
-  const available = (agent: LiveAgent): boolean => Boolean(tools.get('nai_generate_image', agent) && tools.get('nai_workbench_status', agent))
-  const count = (agent: LiveAgent): number => tools.schemas(agent).filter(tool => tool.name.startsWith('nai_') && tool.name !== BOOTSTRAP_TOOL).length
+  const available = (agent: LiveAgent): boolean => scopedToolCount(agent) > 0
   const serial = <T>(agent: LiveAgent, task: () => Promise<T>): Promise<T> => {
     const previous = locks.get(agent)
     const work = (previous ? previous.catch(() => {}) : Promise.resolve()).then(task)
@@ -107,14 +106,14 @@ export async function registerOnDemandTools(ctx: Context, wb: Workbench): Promis
     signal?.throwIfAborted()
     const owned = active.get(agent)
     if (!owned && available(agent)) {
-      return { enabled: true, source: 'preset', changed: false, tool_count: count(agent), note: enabled ? '工具已由当前模式提供' : '当前模式常驻提供工具，入口不会卸载模式能力' }
+      return { enabled: true, source: 'preset', changed: false, tool_count: scopedToolCount(agent), note: enabled ? '工具已由当前模式提供' : '当前模式常驻提供工具，入口不会卸载模式能力' }
     }
     if (enabled) {
-      if (owned) return { enabled: true, source: 'session', changed: false, tool_count: count(agent) }
+      if (owned) return { enabled: true, source: 'session', changed: false, tool_count: scopedToolCount(agent) }
       const state = await mount(agent)
       try { signal?.throwIfAborted(); persistActivation(wb, agent.id, true) }
       catch (error) { await unmount(agent, state); throw error }
-      return { enabled: true, source: 'session', changed: true, tool_count: count(agent) }
+      return { enabled: true, source: 'session', changed: true, tool_count: scopedToolCount(agent) }
     }
     persistActivation(wb, agent.id, false)
     if (owned) {
@@ -125,7 +124,7 @@ export async function registerOnDemandTools(ctx: Context, wb: Workbench): Promis
         throw error
       }
     }
-    return { enabled: false, source: 'off', changed: Boolean(owned), tool_count: count(agent) }
+    return { enabled: false, source: 'off', changed: Boolean(owned), tool_count: scopedToolCount(agent) }
   })
 
   ctx.effect(() => tools.register(defineTool({

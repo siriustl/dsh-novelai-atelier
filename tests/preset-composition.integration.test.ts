@@ -1,14 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { desktopManifest } from '../scripts/fixtures/desktop-runtime.mjs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
-const desktop = process.env['NAI_PRESET_DESKTOP_EXECUTABLE'] ?? 'D:\\Program Files\\DeepSeek Harness\\DeepSeek Harness.exe'
+const desktop = process.env['NAI_PRESET_DESKTOP_EXECUTABLE'] ?? ['D:/Program Files/DeepSeek Harness/DeepSeek Harness.exe', 'D:/Program Files/DSH NEXT/DSH NEXT.exe'].find(existsSync)
 const script = fileURLToPath(new URL('../scripts/verify-preset-composition.mjs', import.meta.url))
 const project = fileURLToPath(new URL('..', import.meta.url))
-const available = existsSync(desktop)
+const available = desktop && existsSync(desktop)
 let root = ''
 let report: any
 
@@ -16,9 +17,10 @@ describe.skipIf(!available)('complete installed DSH preset composition', () => {
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), 'nai-complete-preset-'))
     const path = join(root, 'report.json')
-    const child = spawnSync(desktop, ['--expose-internals', script], {
-      cwd: project,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NAI_PRESET_REPORT: path },
+    const child = spawnSync(desktop!, ['--expose-internals', script], {
+      cwd: project, windowsHide: true,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NAI_PRESET_REPORT: path,
+        NAI_SCOPE_HOST_MANIFEST: desktopManifest(desktop!) },
       stdio: 'inherit', timeout: 30000,
     })
     if (child.error) throw child.error

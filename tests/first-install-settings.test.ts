@@ -1,3 +1,4 @@
+import { listenLoopback } from '../scripts/fixtures/loopback.mjs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -16,8 +17,7 @@ describe('first-install HTTP credential persistence', () => {
     const wb = new Workbench(root)
     const handler = createApiHandler({ workbench: wb, checkRequest: async () => true })
     const server = createServer((req, res) => { void handler(req, res, '/api/nai') })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/nai/api`
+    const url = `${await listenLoopback(server)}/api/nai/api`
     const put = (token: string) => fetch(`${url}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nai_token: token }) })
     try {
       expect((await (await fetch(`${url}/bootstrap`)).json()).settings.token_configured).toBe(false)

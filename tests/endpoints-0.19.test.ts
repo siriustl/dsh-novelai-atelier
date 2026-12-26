@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Settings, freeModeOf } from '../src/workbench/settings.ts'
 import { Store } from '../src/workbench/store.ts'
 import { Workbench } from '../src/workbench/app.ts'
-import { checkFreeEligibility, type NormalizedCredits } from '../src/core/client.ts'
+import { checkFreeEligibility, NovelAIClient, type NormalizedCredits } from '../src/core/client.ts'
 import { quoteOperation } from '../src/core/billing.ts'
 import { prepareOperation } from '../src/core/operations.ts'
 
@@ -68,6 +68,46 @@ describe('multiple NovelAI endpoints', () => {
     expect(() => settings.save({ nai_endpoints: [{ id: 'dup', name: 'a', base_url: 'https://a.example' }, { id: 'dup', name: 'b', base_url: 'https://b.example' }] })).toThrow(/重复/)
     expect(() => settings.save({ nai_endpoints: [{ name: 'x', base_url: 'ftp://a.example' }] })).toThrow(/HTTP/)
     expect(() => settings.target('missing')).toThrow(/不存在/)
+  })
+
+  it('默认接口缺少令牌时不会拿另一个站点的令牌发出请求', async () => {
+    const { root } = settingsWith('')
+    const wb = new Workbench(root)
+    wb.settings.save({ nai_endpoints: [
+      { id: 'first', name: '有令牌', base_url: 'https://one.invalid/v1', token: 'offline-first-token' },
+      { id: 'empty', name: '未配置', base_url: 'https://two.invalid/v1' },
+    ], nai_active_endpoint: 'empty', output_directory: root })
+    expect(() => wb.executor.makeClient()).toThrow('缺少令牌')
+    expect(() => wb.client()).toThrow('缺少令牌')
+    expect(wb.settings.naiToken()).toBe('')
+    expect(wb.settings.target('first').token).toBe('offline-first-token')
+    const prepared = await prepareOperation({ prompt: 'train' }, 'generate')
+    const post = vi.spyOn(NovelAIClient.prototype, 'postOperation').mockRejectedValue(new Error('unexpected POST'))
+    try {
+      await expect(wb.executor.execute(prepared)).rejects.toMatchObject({ notSubmitted: true })
+      expect(post).not.toHaveBeenCalled()
+    } finally { post.mockRestore(); wb.stop() }
+  })
+
+  it('已停用的定时接口不能提交任务，也不能转用新的默认接口', async () => {
+    const { root } = settingsWith('')
+    const wb = new Workbench(root)
+    const relay = { id: 'relay', base_url: 'https://relay.invalid/v1', token: 'offline-relay-token',
+      quota_kind: 'custom', quota_url: 'https://relay.invalid/budget', quota_token: 'offline-quota-token' }
+    const other = { id: 'other', base_url: 'https://other.invalid/v1', token: 'offline-other-token' }
+    wb.settings.save({ nai_endpoints: [relay, other], output_directory: root })
+    const frozen = wb.settings.freeze()
+    wb.settings.save({ nai_endpoints: [{ ...relay, enabled: false }, other] })
+    expect(wb.settings.target().id).toBe('other')
+    expect(() => wb.client(frozen)).toThrow('已停用')
+    expect(() => wb.executor.makeClient(undefined, 'relay')).toThrow('已停用')
+    expect(wb.settings.quotaTarget('relay')).toBeNull()
+    const prepared = await prepareOperation({ prompt: 'aurora' }, 'generate')
+    const post = vi.spyOn(NovelAIClient.prototype, 'postOperation').mockRejectedValue(new Error('unexpected POST'))
+    try {
+      await expect(wb.executor.execute(prepared, { endpointId: 'relay' })).rejects.toMatchObject({ notSubmitted: true })
+      expect(post).not.toHaveBeenCalled()
+    } finally { post.mockRestore(); wb.stop() }
   })
 
   it('treats only a declared endpoint as Opus-like for free eligibility', async () => {

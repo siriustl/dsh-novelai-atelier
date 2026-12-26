@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workbench } from '../src/workbench/app.ts'
@@ -56,6 +56,75 @@ function workbench(): Workbench {
   wb.store.saveDraft({ request: { ...(draft.request as object), prompt: 'forest' } }, Number(draft.revision))
   return wb
 }
+
+describe('从参数对照到画廊', () => {
+  it('切换默认接口不影响队列的实际请求、画廊与回执中的接口标识', async () => {
+    const wb = workbench()
+    wb.settings.save({ output_directory: join(wb.root, 'images'), proxy_url: '', nai_endpoints: [
+      { name: '最初', base_url: 'https://first.example/v1', token: 'test-first-only' },
+      { name: '另一个', base_url: 'https://second.example/v1', token: 'test-second-only' },
+    ] })
+    const [first, second] = wb.settings.endpoints()
+    await wb.submitJobs({ request: { prompt: 'sea', width: 64, height: 64 }, count: 2 })
+    wb.settings.save({ nai_active_endpoint: second!.id })
+    const submit = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(encodePng(64, 64, solid(64, 64, [0, 0, 0, 255]))))
+      .mockResolvedValueOnce(new Response('rejected', { status: 400 }))
+    for (const status of ['completed', 'failed']) {
+      const job = await wb.worker.tick()
+      expect(job?.status).toBe(status)
+      const result = job!.result as Record<string, any>
+      expect(result.endpoint_id).toBe(first!.id)
+      const receipt = JSON.parse(readFileSync(result.record_path, 'utf8'))
+      expect(receipt.endpoint_id).toBe(first!.id)
+      if (status === 'failed') {
+        expect(job!.actual_anlas).toBe(0)
+        expect(receipt.status).toBe('failed')
+        expect(receipt.server_rejected).toBe(true)
+      }
+    }
+    expect(submit.mock.calls.map(([url]) => String(url))).toEqual(Array(2).fill('https://first.example/v1/ai/generate-image'))
+    wb.stop()
+  })
+
+  it.each([{ enabled: false }, { base_url: 'https://changed.example/v1' }])('排队后接口停用或换址时不向其他站点发送任务 %j', async (change) => {
+    const wb = workbench()
+    wb.settings.save({ nai_endpoints: [{ name: '最初', base_url: 'https://first.example/v1', token: 'test-first-only' }] })
+    await wb.submitJobs({ request: { prompt: 'sea' } })
+    wb.settings.save({ nai_endpoints: [{ ...wb.settings.endpoints()[0], ...change }] })
+    const post = vi.spyOn(wb.executor, 'execute')
+    expect(await wb.worker.tick()).toMatchObject({ status: 'failed', actual_anlas: 0, error: expect.stringContaining('未提交') })
+    expect(post).not.toHaveBeenCalled()
+    wb.stop()
+  })
+  it('用统一基础种子，保持画面文字独立，按批次查回冻结的每组参数', async () => {
+    const wb = workbench()
+    const result = await wb.submitJobs({
+      operation: 'generate', request: { prompt: 'sea\nText: Last Stop', seed: 0 },
+      seed_mode: 'fixed', variants: [{ prompt_suffix: 'sunset' }, { prompt_suffix: 'blue sky', seed: 4 }, {}],
+    })
+    const jobs = result.jobs as any[]
+    expect(jobs.map(j => j.request.seed)).toEqual([0, 4, 0])
+    expect(jobs.map(j => j.request.prompt)).toEqual(['sea, sunset\nText: Last Stop', 'sea, blue sky\nText: Last Stop', 'sea\nText: Last Stop'])
+    await wb.submitJobs({ request: { prompt: 'not in this batch' } })
+    const page = wb.store.queryJobs({ query: jobs[0].batch_id, offset: 1, limit: 1 })
+    expect(page.total).toBe(3)
+    expect(page.items[0]?.comparison).toMatchObject({ index: 1, parameters: { seed: 4 } })
+    wb.stop()
+  })
+
+  it('普通翻页只反序列化当前页的快照', async () => {
+    const wb = workbench()
+    await wb.submitJobs({ request: { prompt: 'railway' }, count: 30 })
+    const parse = vi.spyOn(JSON, 'parse')
+    const page = wb.store.queryJobs({ offset: 5, limit: 4 })
+    const parses = parse.mock.calls.length
+    parse.mockRestore()
+    expect(page.total).toBe(30)
+    expect(parses).toBe(4)
+    wb.stop()
+  })
+})
 
 describe('img2img request compilation and receipt recovery', () => {
   function image() {

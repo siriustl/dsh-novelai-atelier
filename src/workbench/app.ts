@@ -1,5 +1,7 @@
 /** Workbench orchestration: validate/quote/submit pipeline + DSH native schedule bridge. */
 import { createHash } from 'node:crypto'
+import { ProxyAgent } from 'undici'
+import { VERSION } from '../version.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { existsSync, readFileSync } from 'node:fs'
@@ -14,7 +16,8 @@ import { Settings } from './settings.ts'
 import { Assets } from './assets.ts'
 import { Worker, JobNotSubmitted } from './worker.ts'
 import { prepareImage, PrepareImageRequestSchema } from '../core/preparation.ts'
-import { defaultDraft } from './library.ts'
+import { appendScenePrompt, defaultDraft } from './library.ts'
+import { checkVariantFields } from '../core/variants.ts'
 import { specCatalog } from '../core/specs.ts'
 import { InspirationEngine } from './inspiration.ts'
 import {
@@ -24,6 +27,7 @@ import {
   legacyPlanToDshPayload,
   normalizeDshTiming,
   resolveDshTarget,
+  SchedulePauseError,
   type DshScheduleService,
   type ScheduleActor,
 } from './dshSchedule.ts'
@@ -33,7 +37,22 @@ export const MODELS = ['nai-diffusion-5-full', 'nai-diffusion-5-curated', 'nai-d
 /** Out-of-band handoff so validate() -> quote() never preprocesses reference images twice while keeping validation pure JSON. */
 export const PREPARED_OPS = new WeakMap<Rec, PreparedOperation>()
 
-import { VERSION } from '../version.ts'
+function batchSize(variants: Rec[] | undefined, count: unknown): number {
+  if (variants != null && (!Array.isArray(variants) || variants.length < 1 || variants.length > 50 || variants.some((v) => !(v instanceof Object) || Array.isArray(v))))
+    throw new Error('参数对照需要 1–50 组修改')
+  const size = variants?.length ?? count ?? 1
+  if (typeof size !== 'number' || !Number.isInteger(size) || size < 1 || size > 50) throw new Error('单批次数需要为 1–50')
+  return size
+}
+
+function variantRequest(base: Rec, variant: Rec): Rec {
+  checkVariantFields(variant)
+  const { prompt_suffix, ...changes } = variant
+  const selected = { ...base, ...changes }
+  if (prompt_suffix) selected['prompt'] = appendScenePrompt(String(base['prompt'] ?? ''), String(prompt_suffix))
+  return normalizeRequest(selected)
+}
+
 export { VERSION }
 
 export function workbenchDirectory(): string {
@@ -163,14 +182,16 @@ export class Workbench {
     const target = resolveDshTarget(spec['target'] ?? 'new_once', actor)
     const created = await svc.create({ title, prompt, timing, target }, actor?.sessionId, signal)
     const wantPaused = spec['active'] === false || spec['enabled'] === false
-    if (wantPaused && created['id']) {
-      const paused = await svc.edit({
-        id: String(created['id']),
-        action: 'update',
-        expectedUpdatedAt: typeof created['updatedAt'] === 'string' ? created['updatedAt'] : undefined,
-        patch: { active: false },
-      }, actor?.sessionId, signal)
-      return formatDshTask(paused['code'] ? created : paused)
+    if (wantPaused && created['status'] !== 'paused') {
+      // DSH 创建时自动启用。即使调用者刚好断开，也应完成已请求的暂停。
+      const id = String(created['id'])
+      try {
+        const paused = await this.editDshSchedule(id, { active: false, expected_updated_at: created['updatedAt'] }, actor)
+        if (paused['status'] !== 'paused') throw new Error('未收到已暂停状态')
+        return paused
+      } catch (error) {
+        throw new SchedulePauseError(id, error)
+      }
     }
     return formatDshTask(created)
   }
@@ -183,7 +204,7 @@ export class Workbench {
       if (!title || title.length > 120) throw new Error('定时任务名称需要 1–120 字')
       patch.title = title
     }
-    const hasPromptFields = ['dsh_prompt', 'prompt', 'instruction', 'randomize', 'fixed_prompt', 'fixed_negative_prompt', 'request', 'ai_recipe', 'library_refs', 'output_subdir', 'endpoint', 'count', 'model', 'execution_mode', 'mode'].some((k) => input[k] !== undefined)
+    const hasPromptFields = ['dsh_prompt', 'prompt', 'instruction', 'randomize', 'fixed_prompt', 'fixed_negative_prompt', 'request', 'ai_recipe', 'library_refs', 'output_subdir', 'endpoint', 'count', 'model', 'v5_tier', 'width', 'height', 'seed', 'execution_mode', 'mode'].some((k) => input[k] !== undefined)
     if (hasPromptFields) {
       patch.prompt = buildNaiSchedulePrompt(input, this.store.listEntries())
     }
@@ -222,7 +243,7 @@ export class Workbench {
     const svc = this.requireDshSchedule()
     const result = await svc.run({ id }, signal)
     if (result['code'] === 'schedule_not_found') throw new Error(`定时任务不存在：${id}`)
-    if (result['code'] === 'schedule_execution_pending') return { id, pending: true, message: '该任务已有一次执行正在排队或运行中' }
+    if (result['code'] === 'schedule_execution_pending') return { id, pending: true, message: 'DSH 本次未重复投递。任务已在执行或距上次投递过近，请查看投递记录。' }
     return formatDshTask(result)
   }
 
@@ -255,18 +276,7 @@ export class Workbench {
   }
 
   client(context?: Rec): NovelAIClient {
-    if (!context) {
-      const current = this.settings.raw()
-      let target: { baseUrl: string; token: string } | null = null
-      try { target = this.settings.target() } catch { target = null }
-      return new NovelAIClient({
-        token: target?.token ?? this.settings.naiToken(),
-        baseUrl: target?.baseUrl ?? String(current['nai_base_url']),
-        proxy: (current['proxy_url'] as string) || null,
-        retryDelaySeconds: Number(current['retry_delay_seconds']),
-        retryMaxAttempts: Number(current['retry_max_attempts']),
-      })
-    }
+    if (!context) return this.executor.makeClient()
     if (context['nai_secret']) {
       return new NovelAIClient({
         token: this.settings.secret(context['nai_secret'] as string),
@@ -277,6 +287,8 @@ export class Workbench {
       })
     }
     const frozen = this.settings.target(context['endpoint_id'] ? String(context['endpoint_id']) : undefined)
+    if (context['nai_base_url'] && frozen.baseUrl !== context['nai_base_url'])
+      throw new Error('排队后接口地址已更改，本次未提交，请核对后重新生成')
     return new NovelAIClient({
       token: frozen.token,
       baseUrl: frozen.baseUrl,
@@ -319,10 +331,14 @@ export class Workbench {
   async endpointAllowance(endpointId?: string): Promise<Rec | null> {
     const target = this.settings.quotaTarget(endpointId)
     if (!target) return null
+    let dispatcher: ProxyAgent | undefined
     try {
+      const proxy = this.settings.raw()['proxy_url'] as string
+      if (proxy) dispatcher = new ProxyAgent(proxy)
       const response = await fetch(target.url, {
         headers: { Authorization: `Bearer ${target.token}`, Accept: 'application/json' },
         signal: AbortSignal.timeout(15_000), redirect: 'manual',
+        ...(dispatcher ? { dispatcher } : {}),
       })
       if (!response.ok) return { ok: false, status: response.status, note: response.status === 401 ? '站点登录令牌已失效' : '额度接口返回错误' }
       const envelope = await response.json() as Rec
@@ -346,10 +362,12 @@ export class Workbench {
       }
     } catch (error) {
       return { ok: false, note: (error as Error).name === 'TimeoutError' ? '额度接口超时' : '额度接口不可用' }
+    } finally {
+      void dispatcher?.destroy().catch(() => {})
     }
   }
 
-  /** Validate and attach the prepared operation via a non-enumerable symbol so quote() reuses it without resizing twice. */
+  /** 通过 WeakMap 将准备结果交给报价，避免重复处理图片或把二进制放进校验回执。 */
   async validate(operation: string, request: Rec): Promise<Rec> {
     if (operation === 'prepare_image') {
       const parsed = PrepareImageRequestSchema.safeParse(request)
@@ -383,22 +401,50 @@ export class Workbench {
     if (operation === 'prepare_image') return { ...validation, estimated_anlas: 0 }
     const prepared = PREPARED_OPS.get(validation)
       ?? await prepareOperation(validation['resolved_request'] as Rec, operation)
+    const estimate = await this.estimator(endpointId, signal)
+    return { ...validation, ...estimate(prepared) }
+  }
+
+  /** 一次主动查询只读取一次额度。整个批次使用相同的接口与资格快照。 */
+  private async estimator(endpointId?: string, signal?: AbortSignal) {
     signal?.throwIfAborted()
-    const credits = await this.executor.credits(signal, endpointId)
     let target: ReturnType<Settings['target']> | null = null
     try { target = this.settings.target(endpointId) } catch { target = null }
     const meta = target
       ? { id: target.id, name: target.name, free_mode: target.freeMode, v5_share: target.v5Share }
       : { id: '', name: '', free_mode: 'official' as const, v5_share: 1 }
     const siteToken = this.settings.quotaTarget(endpointId) !== null
+    const credits = await this.executor.credits(signal, target?.id ?? endpointId)
+    return (prepared: PreparedOperation) => quoteOperation(prepared, credits, {
+      freeMode: meta.free_mode, v5Share: meta.v5_share, endpoint: meta, siteToken,
+    })
+  }
+
+  /** 费用预览不冻结素材、不分配任务，也不写入草稿。相同请求只需编译一次。 */
+  async quoteBatch(body: Rec, endpointId?: string): Promise<Rec> {
+    const operation = String(body['operation'] ?? 'generate')
+    const variants = body['variants'] as Rec[] | undefined
+    const count = batchSize(variants, body['count'])
+    if (variants && operation !== 'generate') throw new Error('工作台仅支持文生图参数对照')
+    if (!(OPERATIONS as readonly string[]).includes(operation)) throw new Error('不支持的操作')
+    const base = await this.validate(operation, body['request'] as Rec)
+    const prepared: PreparedOperation[] = []
+    if (variants) {
+      for (const variant of variants) {
+        prepared.push(await prepareOperation(variantRequest(base['resolved_request'] as Rec, variant), operation))
+      }
+    } else prepared.push(PREPARED_OPS.get(base)!)
+    const estimate = await this.estimator(endpointId)
+    const quotes = prepared.map(estimate)
+    const amounts = quotes.map((q) => q['estimated_anlas'] as number | null)
+    const rows = quotes.map((q, i) => ({
+      count: variants ? 1 : count, estimated_anlas: amounts[i], v5: q['v5'],
+      warnings: prepared[i]!.warnings,
+    }))
     return {
-      ...validation,
-      ...quoteOperation(prepared, credits, {
-        freeMode: meta.free_mode,
-        v5Share: meta.v5_share,
-        endpoint: meta,
-        siteToken,
-      }),
+      count, rows, endpoint: quotes[0]!['endpoint'], balance: quotes[0]!['balance'],
+      estimated_anlas: amounts.includes(null) ? null : rows.reduce((sum, row) => sum + row.count * row.estimated_anlas!, 0),
+      notes: [...new Set(quotes.flatMap((q) => q['notes'] as string[]))],
     }
   }
 
@@ -418,11 +464,8 @@ export class Workbench {
     const operation = (body['operation'] ?? 'generate') as string
     if (!(OPERATIONS as readonly string[]).includes(operation)) throw new Error('请选择远程生图操作；本地图片处理请使用准备图片')
     const variants = body['variants'] as Rec[] | undefined
-    if (variants !== undefined && variants !== null && (!Array.isArray(variants) || variants.length < 1 || variants.length > 50 || variants.some((v) => !(v instanceof Object))))
-      throw new Error('参数对照需要 1–50 组修改')
-    const count = variants ? variants.length : (body['count'] ?? 1) as number
+    const count = batchSize(variants, body['count'])
     const budget = (body['max_total_anlas'] ?? 0) as number
-    if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('单批次数需要为 1–50')
     if (!Number.isInteger(budget) || budget < 0 || budget > 100000) throw new Error('总预算无效')
     const draft = this.store.getDraft((body['draft_id'] as string) ?? null)
     if (body['draft_revision'] != null && body['draft_revision'] !== draft['revision']) throw new ConflictError('草稿已被修改，请刷新后重试')
@@ -435,18 +478,11 @@ export class Workbench {
     if (!['fixed', 'increment', 'random'].includes(seedMode)) throw new Error('种子模式无效')
     const snapshots: Rec[] = []
     for (let i = 0; i < count; i++) {
-      let selected = structuredClone(frozen)
+      let selected: Rec
       if (variants) {
-        const variant = variants[i]!
-        const allowed = new Set(['model', 'scale', 'steps', 'cfg_rescale', 'strength', 'noise', 'seed', 'sampler', 'quality_preset', 'negative_preset', 'prompt_suffix'])
-        if (Object.keys(variant).some((k) => !allowed.has(k))) throw new Error('对照批次只能改变提示词片段、模型及生成参数')
-        for (const [k, v] of Object.entries(variant)) {
-          if (k !== 'prompt_suffix') selected[k] = v
-        }
-        if (variant['prompt_suffix']) selected['prompt'] = `${selected['prompt'] ?? ''}, ${String(variant['prompt_suffix'])}`
-        selected = (await this.validate(operation, normalizeRequest(selected)))['resolved_request'] as Rec
+        selected = (await this.validate(operation, variantRequest(frozen, variants[i]!)))['resolved_request'] as Rec
         signal?.throwIfAborted()
-      }
+      } else selected = structuredClone(frozen)
       if ('seed' in selected) {
         const seed = selected['seed'] as number
         selected['seed'] = seedMode === 'fixed' ? seed
@@ -489,7 +525,10 @@ export class Workbench {
       if (this.worker.isStopped || this.store.getPaused() || latest['cancel_requested'] === true) throw new JobNotSubmitted('提交前已停止、暂停或取消，本次未生成图片')
     }
     try {
-      const result = await this.executor.execute(prepared, { client, outputDir: String(context['output_directory']), beforeSubmit })
+      const result = await this.executor.execute(prepared, {
+        client, endpointId: context['endpoint_id'] as string | undefined,
+        outputDir: String(context['output_directory']), beforeSubmit,
+      })
       const out = result as Rec
       out['assets'] = []
       for (const path of (out['artifact_paths'] ?? []) as string[]) {

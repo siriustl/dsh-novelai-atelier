@@ -1,4 +1,4 @@
-/** Portable, credential-free workbench snapshots with atomic restore. */
+/** 整库快照与原子恢复。跨设备迁移时可保留接口令牌。 */
 import { zipSync, strToU8, strFromU8 } from 'fflate'
 import { boundedUnzip } from '../core/archive.ts'
 import { createHash } from 'node:crypto'
@@ -17,7 +17,7 @@ const ARRAY_TABLES = TABLES.slice(1) as unknown as Exclude<TableKey, 'kv'>[]
 
 /** Columns holding JSON-encoded values (parsed, redacted, re-encoded on export). */
 const JSON_COLUMNS = new Set(['value', 'data', 'snapshot', 'result'])
-const SECRET_KEYS = new Set(['secret', 'nai_secret', 'api_key', 'nai_token', 'token', 'authorization', 'password'])
+const SECRET_KEYS = new Set(['secret', 'nai_secret', 'api_key', 'nai_token', 'token', 'quota_token', 'authorization', 'password', 'proxy_url'])
 const FILE_EXTENSIONS = new Set(['.json', '.png', '.jpg', '.jpeg', '.webp', '.vibe', '.naiv4vibe', '.response'])
 const MAX_EXPANDED_FILES = 100_000
 const MAX_BACKUP_BYTES = 1024 * 1024 * 1024 // fflate works in memory; keep a 1 GiB ceiling
@@ -57,6 +57,10 @@ export class Backup {
     try { push(this.wb.settings.naiToken()) } catch { /* not configured */ }
     try {
       const raw = this.wb.settings.raw()
+      for (const endpoint of (raw['nai_endpoints'] ?? []) as Rec[]) {
+        push(endpoint['token'])
+        push(endpoint['quota_token'])
+      }
       const baseAi = raw['ai'] as Rec | undefined
       if (typeof baseAi?.['secret'] === 'string') push(this.wb.settings.secret(baseAi['secret']))
       const profiles = (raw['ai_profiles'] ?? {}) as Record<string, Rec>
@@ -66,7 +70,7 @@ export class Backup {
         }
       }
     } catch { /* legacy profiles unavailable */ }
-    return secrets
+    return [...new Set(secrets)].sort((a, b) => b.length - a.length)
   }
 
   /** Gather every referenced file into content-addressed zip members. */
@@ -118,7 +122,7 @@ export class Backup {
     return { paths, blobs, bytes }
   }
 
-  export(): { path: string; bytes: number } {
+  export({ includeCredentials = true } = {}): { path: string; bytes: number } {
     const source = this.wb.store.data
     const tables = {} as Record<TableKey, Rec[]>
     tables['kv'] = Object.entries(source['kv'] ?? {}).map(([key, value]) => ({ key, value }))
@@ -174,18 +178,23 @@ export class Backup {
         }
       }
     }
-    // Endpoint tokens are deliberately exported so a backup can move a working
-    // install to another machine; every other occurrence stays redacted.
+    // 跨设备迁移才把接口列表写回 settings，其余位置继续使用脱敏副本。
     const settingsRow = tables['kv'].find((row) => row['key'] === 'settings')
     let carriesToken = false
-    if (settingsRow && typeof settingsRow['value'] === 'string') {
+    if (settingsRow && !includeCredentials) {
+      const settings = JSON.parse(String(settingsRow['value'])) as Rec
+      delete settings['nai_endpoints']
+      delete settings['nai_active_endpoint']
+      delete settings['nai_base_url']
+      settingsRow['value'] = encode(settings)
+    } else if (settingsRow && typeof settingsRow['value'] === 'string') {
       try {
         const settingsValue = JSON.parse(settingsRow['value']) as Rec
         const live = this.wb.settings.raw()
         settingsValue['nai_endpoints'] = live['nai_endpoints']
         settingsValue['nai_active_endpoint'] = live['nai_active_endpoint']
         carriesToken = Array.isArray(live['nai_endpoints'])
-          && (live['nai_endpoints'] as Rec[]).some((entry) => typeof entry['token'] === 'string' && entry['token'] !== '')
+          && (live['nai_endpoints'] as Rec[]).some((entry) => Boolean(entry['token'] || entry['quota_token']))
         settingsRow['value'] = encode(settingsValue)
       } catch { /* a malformed settings row keeps the redacted form */ }
     }
@@ -195,7 +204,8 @@ export class Backup {
     }
     const directory = join(this.wb.root, 'backups')
     mkdirSync(directory, { recursive: true })
-    const target = join(directory, 'atelier-' + timestamp().replace(/:/gu, '-').replace(/\+/gu, '_') + '.zip')
+    const prefix = carriesToken ? 'atelier-with-credentials-' : 'atelier-'
+    const target = join(directory, prefix + timestamp().replace(/:/gu, '-').replace(/\+/gu, '_') + '.zip')
     const zipped = zipSync({ 'workbench.json': strToU8(JSON.stringify(manifest)), ...Object.fromEntries(portableBlobs) })
     writeFileSync(target, zipped)
     return { path: target, bytes: zipped.length }
@@ -272,7 +282,9 @@ export class Backup {
       counts: Object.fromEntries(TABLES.map((key) => [key, data.tables[key].length])),
       files: data.files.length,
       credentials_included: data.credentials === true,
-      note: '恢复会替换本机工作台数据，先自动保存当前备份；恢复后队列暂停，进行中的任务标记为需核对。NovelAI 接口（含令牌）会从备份导入，代理与输出目录保留本机设置，DSH 原生定时任务不受影响。',
+      note: '恢复前自动备份当前数据，恢复后暂停队列。' +
+        (data.credentials ? '将从备份导入 NovelAI 接口和令牌。' : '保留本机接口和令牌。') +
+        '代理与输出目录保留本机设置，DSH 原生定时任务不受影响。',
     }
   }
 

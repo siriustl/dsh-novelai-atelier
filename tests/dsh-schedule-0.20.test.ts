@@ -1,3 +1,4 @@
+import { listenLoopback } from '../scripts/fixtures/loopback.mjs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,6 +7,7 @@ import { createServer } from 'node:http'
 import { Workbench } from '../src/workbench/app.ts'
 import { createApiHandler } from '../src/workbench/web.ts'
 import { registerTools } from '../src/tools.ts'
+import { scheduleChanges, taskToEditDraft } from '../client/panels/schedules.tsx'
 import {
   buildNaiSchedulePrompt,
   isNaiScheduleTask,
@@ -84,6 +86,86 @@ function createMemoryDshSchedule(): DshScheduleService & { tasks: Map<string, Re
 }
 
 describe('DSH native schedule bridge (0.20.0)', () => {
+  it('将两种周日编号合并为 ISO 周日，不静默丢掉无效日期', () => {
+    const spec = { kind: 'weekly', time: '20:00', weekdays: [0, 5, 7, 1] }
+    expect(normalizeDshTiming(spec)).toMatchObject({ weekly: { weekdays: [1, 5, 7] } })
+    expect(() => normalizeDshTiming({ ...spec, weekdays: [1, 8] })).toThrow('weekdays')
+  })
+
+  it('重命名时不重新启用任务，也不覆盖会话、时间精度和原始指令', () => {
+    const task = { id: 'test', title: '原名', kind: 'every', everySeconds: 90, status: 'active', prompt: '原始指令', target: { kind: 'session', sessionId: 'a' } }
+    const base = taskToEditDraft(task)
+    expect(base.interval_minutes).toBe(1.5)
+    expect(scheduleChanges(base, { ...base, title: '新标题' })).toEqual({ title: '新标题' })
+    expect(scheduleChanges(base, { ...base, active: false })).toEqual({ active: false })
+    expect(scheduleChanges(base, { ...base, interval_minutes: 30 })).toEqual({ kind: 'interval', interval_minutes: 30 })
+    expect(taskToEditDraft({ ...task, kind: 'after', scheduledAt: '2030-01-01T00:00:00Z' }))
+      .toMatchObject({ kind: 'once', at: '2030-01-01T00:00:00Z' })
+  })
+
+  it('保留显式种子，包括零，按要求随机时不固定', () => {
+    const spec = { mode: 'fixed', request: { prompt: 'forest', seed: 0 } }
+    expect(buildNaiSchedulePrompt(spec)).toContain('seed=0')
+    expect(buildNaiSchedulePrompt({ ...spec, seed_mode: 'random' })).not.toContain('seed=')
+  })
+
+  it('定时生图沿用请求中的接口，显式指定顶层接口时优先使用它', () => {
+    const spec = { mode: 'fixed', request: { prompt: 'forest', endpoint: 'relay' } }
+    expect(buildNaiSchedulePrompt(spec)).toContain('endpoint="relay"')
+    expect(buildNaiSchedulePrompt({ ...spec, endpoint: ' ' })).toContain('endpoint="relay"')
+    expect(buildNaiSchedulePrompt({ ...spec, endpoint: 'main' })).toContain('endpoint="main"')
+  })
+
+  it('修改已结束的单次计划时，只有明确勾选启用才允许重新投递', () => {
+    const base = taskToEditDraft({ id: 'once', status: 'ended', kind: 'at', scheduledAt: '2025-05-01T00:00:00Z' })
+    const changed = { ...base, at: '2030-05-01T00:00:00Z' }
+    expect(scheduleChanges(base, changed)).toMatchObject({ active: false, at: changed.at })
+    expect(scheduleChanges(base, { ...changed, active: true })).toMatchObject({ active: true })
+    expect(scheduleChanges(base, { ...base, title: '改名' })).toEqual({ title: '改名' })
+  })
+
+  it('迁移旧单次计划保留原时区与触发时间，过期时不自动改期', () => {
+    const plan = { kind: 'once', timezone: 'Asia/Shanghai', enabled: true, mode: 'fixed', fixed_prompt: 'snowy peak' }
+    const at = '2099-12-01 09:05'
+    expect(legacyPlanToDshPayload({ ...plan, at }).timing).toEqual({ kind: 'at', at: '2099-12-01T01:05:00.000Z' })
+    expect(() => legacyPlanToDshPayload({ ...plan, at: '2020-05-01 09:00' })).toThrow('过期')
+    expect(() => legacyPlanToDshPayload(plan)).toThrow('时间')
+  })
+
+  it('保留定时小图的接口、档位、尺寸和种子，拒绝无法执行的张数与尺寸', () => {
+    const spec = { mode: 'fixed', fixed_prompt: 'aurora', model: 'nai-diffusion-5-full', v5_tier: 'medium',
+      width: 512, height: 768, seed: 0, count: 1, endpoint: 'relay' }
+    const prompt = buildNaiSchedulePrompt(spec)
+    for (const part of ['v5_tier=medium', 'size=512x768', 'seed=0', 'endpoint="relay"', '恰好 1 张', '不要再次提交']) {
+      expect(prompt).toContain(part)
+    }
+    expect(buildNaiSchedulePrompt({ ...spec, v5_tier: 'high' })).toContain('v5_tier=high')
+    for (const count of [0, 1.2, 21, 'invalid']) expect(() => buildNaiSchedulePrompt({ ...spec, count })).toThrow('张数')
+    expect(() => buildNaiSchedulePrompt({ ...spec, width: 511 })).toThrow('宽度')
+    expect(() => buildNaiSchedulePrompt({ ...spec, height: undefined })).toThrow('高度')
+    expect(() => buildNaiSchedulePrompt({ ...spec, seed: -1 })).toThrow('种子')
+  })
+
+  it('创建后暂停冲突不会报告成功，返回已创建的任务标识', async () => {
+    const wb = new Workbench(tempDir())
+    const dsh = createMemoryDshSchedule()
+    dsh.edit = async ({ id }) => ({ id, code: 'schedule_conflict' })
+    wb.setDshSchedule(dsh)
+    const handler = createApiHandler({ workbench: wb, checkRequest: async () => true })
+    const server = createServer((req, res) => { void handler(req, res, '/api/nai') })
+    try {
+      const base = await listenLoopback(server)
+      const response = await fetch(base + '/api/nai/api/schedules', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: '计划', kind: 'daily', time: '10:00', instruction: 'forest', active: false }),
+      })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ code: 'SCHEDULE_PAUSE_FAILED', error: expect.stringMatching(/schedule-1.*未确认暂停/u) })
+      expect(dsh.tasks.get('schedule-1')?.status).toBe('active')
+      expect(dsh.tasks.size).toBe(1)
+    } finally { server.close(); wb.stop() }
+  })
+
   it('normalizes daily, weekly, interval, once, cron, and rrule timings cleanly', () => {
     expect(normalizeDshTiming({ kind: 'daily', time: '08:30', timezone: 'Asia/Shanghai' })).toEqual({
       kind: 'daily', daily: { time: '08:30:00', time_zone: 'Asia/Shanghai' },
@@ -192,8 +274,7 @@ describe('DSH native schedule bridge (0.20.0)', () => {
 
     const handler = createApiHandler({ workbench: wb, checkRequest: async () => true })
     const server = createServer((req, res) => { void handler(req, res, '/api/nai') })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/nai/api`
+    const base = `${await listenLoopback(server)}/api/nai/api`
     try {
       const initial = await (await fetch(base + '/schedules')).json()
       expect(initial.available).toBe(true)

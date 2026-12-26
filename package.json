@@ -1,6 +1,6 @@
 {
   "name": "dsh-novelai-atelier",
-  "version": "0.20.1",
+  "version": "0.21.0",
   "description": "NovelAI Atelier for DeepSeek Harness: NovelAI V5/V4.5 image generation tools + embedded workbench",
   "author": "siriustl and contributors",
   "type": "module",
@@ -51,7 +51,8 @@
     "cordis.patch.yml",
     "README.md",
     "INSTALL.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "dsh": {
     "bundle": {
@@ -69,21 +70,32 @@
     "build": "tsdown && node scripts/build-client.mjs",
     "typecheck": "tsc -b tsconfig.json tsconfig.client.json",
     "test": "vitest run",
+    "bench:reference": "node --experimental-transform-types scripts/bench-reference.mjs",
+    "verify:install": "node scripts/verify-install.mjs",
+    "verify:desktop": "node scripts/verify-desktop.mjs",
+    "market:entry": "node scripts/market-entry.mjs",
+    "check": "pnpm run build && pnpm run typecheck && pnpm test && pnpm run verify:package",
+    "candidate": "pnpm run check && pnpm pack --pack-destination release && pnpm run verify:install",
     "verify:package": "node scripts/verify-package.mjs",
     "verify:ui": "node scripts/verify-ui.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-scope": "^0.2.0-rc.2",
-    "@deepseek-ai/dsh-tools": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-scope": "^0.2.0-rc.2 || ^0.3.0-rc.5",
+    "@deepseek-ai/dsh-tools": "^0.2.0-rc.2 || ^0.3.0-rc.5",
     "@deepseek-ai/schemastery": "^3.18.4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/dsh-scope": { "optional": true },
+    "@deepseek-ai/dsh-tools": { "optional": true },
+    "@deepseek-ai/schemastery": { "optional": true }
   },
   "dependencies": {
     "fflate": "^0.8.2",
-    "lucide-react": "^0.468.0",
     "sharp": "0.35.5",
-    "undici": "^7.0.0",
-    "zod": "^3.24.0"
+    "undici": "^7.30.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.0.4",
@@ -93,6 +105,7 @@
     "@types/node": "^24",
     "@types/react": "^19",
     "esbuild": "^0.25.0",
+    "lucide-react": "^0.468.0",
     "playwright": "^1.58.0",
     "react": "^19",
     "react-dom": "^19",
@@ -100,6 +113,6 @@
     "react-dom18": "npm:react-dom@18.3.1",
     "tsdown": "^0.12.0",
     "typescript": "^5.7",
-    "vitest": "^3"
+    "vitest": "^4.1.12"
   }
 }

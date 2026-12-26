@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { checkFreeEligibility, normalizeSubscription, summarizeV5Usage } from '../src/core/client.ts'
 import { quoteOperation } from '../src/core/billing.ts'
 import { Workbench } from '../src/workbench/app.ts'
+import { balanceLabel, creditFields } from '../client/credits.tsx'
+import { percentLabel } from '../src/core/quota.ts'
 
 const roots: string[] = []
 const tempDir = (): string => { const d = mkdtempSync(join(tmpdir(), 'nai-relay-credits-')); roots.push(d); return d }
@@ -22,6 +24,43 @@ const OFFICIAL_SHAPED_RELAY_PAYLOAD = {
 }
 
 describe('official-shaped relay /user/subscription compatibility (0.20.0)', () => {
+  it('拼车站优先使用站点点数，百分比保留精度用于计算，官方无订阅账户仍可有 Anlas', async () => {
+    const relay = normalizeSubscription({ ...OFFICIAL_SHAPED_RELAY_PAYLOAD, remainingPoints: 37,
+      usage: { percent: 21.624885684775478, isNegative: false, purchasedPercent: 0 } })
+    expect(balanceLabel(relay)).toBe('37 点')
+    expect(creditFields({ official: false }, relay)).toContainEqual(['V5 余量', '21.62%'])
+    expect(percentLabel(0.002)).toBe('<0.01%')
+    expect(percentLabel(0)).toBe('0%')
+    expect(creditFields({ official: true }, { active: false, tier: 0, anlas: { total: 38 } }))
+      .toEqual([['余额', '38 Anlas'], ['订阅', '无有效订阅'], ['到期', '—']])
+    const wb = new Workbench(tempDir())
+    wb.settings.save({ nai_endpoints: [{ name: '中转', base_url: 'https://example.invalid/v1', token: 'fixture-12345', assume_opus: true }] })
+    vi.spyOn(wb.executor, 'credits').mockResolvedValue(relay)
+    const quote = await wb.quote('generate', { prompt: 'sea' })
+    expect(quote.balance).toBe(37)
+    expect(quote.v5).toMatchObject({ remaining_percent: 21.624885684775478 })
+    expect(String(quote.notes)).not.toContain('21.62488')
+    wb.stop()
+  })
+  it('一次查询估算整个批次，保留每组费用和额度信息，不创建任务', async () => {
+    const wb = new Workbench(tempDir())
+    wb.settings.save({ nai_endpoints: [{ name: '拼车', base_url: 'https://relay.example/v1', token: 'test-fixture-001', assume_opus: true, v5_share: 4 }] })
+    const read = vi.spyOn(wb.executor, 'credits').mockResolvedValue(normalizeSubscription(OFFICIAL_SHAPED_RELAY_PAYLOAD))
+    const request = { prompt: 'train', model: 'nai-diffusion-5-full', width: 832, height: 1216 }
+    const batch = await wb.quoteBatch({ request, variants: [{ steps: 23 }, { steps: 32 }] })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(batch).toMatchObject({ count: 2, rows: [
+      { estimated_anlas: 0, v5: { remaining_percent: 87.5, share: 4 } },
+      { estimated_anlas: expect.any(Number) },
+    ] })
+    expect(batch.estimated_anlas).toBeGreaterThan(0)
+    expect((await wb.quoteBatch({ request: { ...request, steps: 32 }, count: 3 })).estimated_anlas).toBe(Number(batch.estimated_anlas) * 3)
+    expect((await wb.quoteBatch({ request: { ...request, width: 2048, height: 2048, steps: 50 } })).estimated_anlas).toBeNull()
+    await expect(wb.quoteBatch({ request, variants: [{ steps: 23 }, { steps: 70 }] })).rejects.toThrow()
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(wb.store.listJobs()).toEqual([])
+    wb.stop()
+  })
   it('normalizes relay subscription, purchasedPercent, remainingPoints, and source', () => {
     const credits = normalizeSubscription(OFFICIAL_SHAPED_RELAY_PAYLOAD)
     expect(credits).toMatchObject({

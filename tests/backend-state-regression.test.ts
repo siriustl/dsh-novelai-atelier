@@ -1,3 +1,4 @@
+import { listenLoopback } from '../scripts/fixtures/loopback.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -71,9 +72,7 @@ describe('authenticated backend route contracts', () => {
     const wb = workbench()
     const handler = createApiHandler({ workbench: wb, checkRequest: async () => true })
     const server = createServer((req, res) => { void handler(req, res, '/api/nai') })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const address = server.address() as { port: number }
-    const base = `http://127.0.0.1:${address.port}/api/nai/api`
+    const base = `${await listenLoopback(server)}/api/nai/api`
     try {
       const compact = await (await fetch(base + '/bootstrap?compact=true')).json()
       expect(compact.summary).toEqual({ active_jobs: 0, library_count: 0, legacy_schedule_count: 0 })
@@ -90,6 +89,34 @@ describe('authenticated backend route contracts', () => {
 })
 
 describe('credential-free portable receipt files', () => {
+  it('普通备份排除所有接口令牌，恢复时保留目标端配置，迁移备份可以带入原接口', () => {
+    const source = workbench(), target = workbench()
+    const primary = 'fixture-primary-connection', secondary = 'fixture-secondary-connection', site = 'fixture-secondary-quota'
+    source.settings.save({ nai_endpoints: [
+      { name: '一', base_url: 'https://one.example/v1', token: primary },
+      { name: '二', base_url: 'https://two.example/v1', token: secondary, quota_kind: 'custom', quota_url: 'https://two.example/quota', quota_token: site },
+    ], proxy_url: 'socks5://localhost:1080' })
+    source.store.createDraft({ name: '应当迁移的草稿', request: { prompt: 'sea ' + secondary + ' ' + site } })
+    const before = JSON.stringify(source.store.data)
+    const backup = new Backup(source)
+    const portable = backup.export({ includeCredentials: false })
+    const files = unzipSync(readFileSync(portable.path))
+    const manifest = strFromU8(files['workbench.json']!)
+    for (const value of [primary, secondary, site, 'localhost:1080', 'two.example']) expect(manifest).not.toContain(value)
+    expect(backup.preview(portable.path)).toMatchObject({ credentials_included: false, note: expect.stringContaining('保留本机接口') })
+    target.settings.save({ nai_endpoints: [{ name: '本机', base_url: 'https://local.example/v1', token: 'fixture-local-only' }] })
+    const receiver = new Backup(target)
+    receiver.restore(portable.path)
+    expect(target.settings.target().name).toBe('本机')
+    expect(target.store.getDraft().name).toBe('应当迁移的草稿')
+    const migration = backup.export({ includeCredentials: true })
+    expect(backup.preview(migration.path)).toMatchObject({ credentials_included: true })
+    receiver.restore(migration.path)
+    expect(target.settings.target().token).toBe(primary)
+    expect(target.settings.quotaTarget(String(target.settings.endpoints()[1]!.id))?.token).toBe(site)
+    expect(JSON.stringify(source.store.data)).toBe(before)
+  })
+
   it('redacts receipt blobs, rehashes them, and relocates their inputs across workbenches', async () => {
     const original = workbench(), restored = workbench()
     const token = 'pst-backup-credential-must-never-travel'

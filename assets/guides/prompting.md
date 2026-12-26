@@ -4,7 +4,7 @@ Use this core for any gender, creatures, scenery, objects, and AI planning. It g
 
 ## Preserve the brief
 
-Keep the requested subject, style, model, and scope. A fragment or local edit need not become a complete scene. Do not add people to scenery or products, invent gender or age, or turn an illustration into photography. Tags, natural language, and mixtures are supported; a clear short tag prompt needs no mandatory prose paragraph. Ordinary descriptions are not thereby verified dataset tags.
+Preserve subject, style, model, and scope. Keep local edits local. Do not add people to scenery or products, invent gender or age, or turn an illustration into photography. Use tags, prose, or both. Short tags can stand alone. Distinguish ordinary descriptions from verified dataset tags.
 
 Choose a focal subject, framing/aspect ratio, one readable event or design feature, and compatible environment, light, medium, and palette. Keep part, material, color, and shape together. For contact or a shared prop, say who acts, what touches/supports what, and the current state. These are practical clarifications, not guarantees of geometry or a required formula.
 

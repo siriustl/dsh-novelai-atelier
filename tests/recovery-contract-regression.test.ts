@@ -81,6 +81,17 @@ async function metadataImage(extra: Record<string, unknown>): Promise<string> {
 }
 
 describe('PNG metadata reference defaults', () => {
+  it('识别已实测的 V5 图生图模型，仍明确提示缺失的底图和无法还原的参考图', async () => {
+    const path = await metadataImage({
+      model: undefined, model_hash: '81E2A1BD', request_type: 'Img2ImgRequest', pure_t2i: false,
+      director_reference_strengths: [0.75],
+    })
+    const result = await recoverRequest(path)
+    expect(result).toMatchObject({
+      operation: 'img2img', request: { model: 'nai-diffusion-5-full', v5_tier: 'high' },
+      ready_to_reuse: false, unknown_fields: ['image_path'], unsupported_fields: ['director_reference_strengths'],
+    })
+  })
   it('accepts empty reference arrays as inactive options', async () => {
     const path = await metadataImage({ reference_image_multiple: [], reference_strength_multiple: [], reference_information_extracted_multiple: [], director_reference_strengths: [], director_reference_descriptions: [], director_reference_information_extracted: [], director_reference_secondary_strengths: [] })
     const recovered = await recoverRequest(path)

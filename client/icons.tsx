@@ -1,5 +1,6 @@
 /** Shared Lucide symbols; React is provided by the host module factory. */
 import { Brush, Image, Layers, SlidersHorizontal, Sparkles, Library, Files, Calendar, Settings2, Play, Pause, Plus, Trash2, Pencil, Copy, Save, RefreshCw, Download, Upload, X, Undo2, Eraser, Check, AlertTriangle, Coins, Maximize2, Search, ChevronLeft, ChevronRight, List, Users, FolderOpen, Eye, LoaderCircle, Clock, Star, Grid2X2, Columns2, Shield, Minus, Scan, Tag } from 'lucide-react'
+import { ArrowLeftRight } from 'lucide-react'
 import { createElement } from 'react'
 import type { Rec } from './api.ts'
 
@@ -11,7 +12,7 @@ const symbols = {
   alert: AlertTriangle, coins: Coins, expand: Maximize2, search: Search,
   previous: ChevronLeft, next: ChevronRight, list: List, users: Users, folder: FolderOpen,
   eye: Eye, loader: LoaderCircle, clock: Clock, star: Star, grid: Grid2X2, columns: Columns2,
-  shield: Shield, minus: Minus, scan: Scan, tag: Tag,
+  shield: Shield, minus: Minus, scan: Scan, tag: Tag, swap: ArrowLeftRight,
 } as const
 export type IconName = keyof typeof symbols
 

@@ -4,12 +4,16 @@ import { relative as relativePath, isAbsolute } from 'node:path'
 import { Workbench, guide, presets, publicJob } from './app.ts'
 import type { Rec } from './store.ts'
 import { parseMultipart } from './multipart.ts'
+import { SchedulePauseError } from './dshSchedule.ts'
+import { ConflictError, KeyError } from './util.ts'
 import { searchTags, translateTags, loadTagCatalog, normalizeTag, type TagEntry } from './tags.ts'
 import { cleanPngMetadata } from '../core/png.ts'
 
+export interface WebPeer { principal: { kind: string } }
+
 export interface WebDeps {
   workbench: Workbench
-  checkRequest: (req: IncomingMessage) => Promise<boolean>
+  checkRequest: (req: IncomingMessage, peer?: WebPeer) => Promise<boolean>
 }
 
 const JSON_BODY_LIMIT = 2 * 1024 * 1024
@@ -110,10 +114,10 @@ async function readRegisteredPng(wb: Workbench, path: string): Promise<Buffer> {
   return data
 }
 
-export function createApiHandler(deps: WebDeps): (req: IncomingMessage, res: ServerResponse, pathname: string) => Promise<boolean> {
+export function createApiHandler(deps: WebDeps): (req: IncomingMessage, res: ServerResponse, pathname: string, peer?: WebPeer) => Promise<boolean> {
   const wb = deps.workbench
 
-  return async function handle(req, res, pathname): Promise<boolean> {
+  return async function handle(req, res, pathname, peer): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://local')
     const relative = url.pathname.startsWith(pathname) ? url.pathname.slice(pathname.length) : url.pathname
     const path = relative.replace(/^\/api\/?/u, '').replace(/\/+$/u, '')
@@ -121,21 +125,22 @@ export function createApiHandler(deps: WebDeps): (req: IncomingMessage, res: Ser
     const method = (req.method ?? 'GET').toUpperCase()
     const epoch = wb.restoreEpoch
     const readOnly = method === 'GET' || method === 'HEAD' || (method === 'POST' && (
-      ['validate', 'quote', 'inspect', 'recover', 'library/export', 'library/preview',
+      ['validate', 'quote', 'quote-batch', 'inspect', 'recover', 'library/export', 'library/preview',
         'library/import-preview', 'gallery/export', 'gallery/clean-export', 'gallery/clean-image', 'tags/translate', 'backups/preview', 'settings/test'].includes(path)
     ))
     const q = (name: string) => url.searchParams.get(name)
     const ok = (value: unknown) => json(res, 200, value)
 
     try {
+      if (!(await deps.checkRequest(req, peer))) return json(res, 403, { error: '未授权的请求' })
       if (wb.maintenance) return json(res, 503, { error: '工作台正在恢复备份，请稍后刷新' })
-      if (!(await deps.checkRequest(req))) return json(res, 403, { error: '未授权的请求' })
 
       // ---- body parsing (JSON unless multipart) ----
       let body: Rec = {}
       const contentType = String(req.headers['content-type'] ?? '')
       if (['POST', 'PUT', 'PATCH'].includes(method)) {
         const raw = await readBody(req, path.startsWith('backups') ? 1024 * 1024 * 1024 + 1024 * 1024
+          : path === 'recover' && contentType.includes('multipart/form-data') ? 48 * 1024 * 1024 + 1024
           : path === 'assets' || path.includes('library/import') ? 128 * 1024 * 1024 + 1024 : JSON_BODY_LIMIT)
         if (contentType.includes('multipart/form-data')) {
           const parts = parseMultipart(raw, contentType)
@@ -294,12 +299,13 @@ export function createApiHandler(deps: WebDeps): (req: IncomingMessage, res: Ser
           return json(res, 502, { error: (e as Error).message })
         }
       }
-      if ((path === 'validate' || path === 'quote') && method === 'POST') {
+      if ((path === 'validate' || path === 'quote' || path === 'quote-batch') && method === 'POST') {
         const endpointId = typeof body['endpoint_id'] === 'string' && body['endpoint_id'].trim()
           ? body['endpoint_id'].trim()
           : typeof body['endpoint'] === 'string' && body['endpoint'].trim()
             ? body['endpoint'].trim()
             : undefined
+        if (path === 'quote-batch') return ok(await wb.quoteBatch(body, endpointId))
         return ok(path === 'validate'
           ? await wb.validate(String(body['operation'] ?? 'generate'), body['request'] as Rec)
           : await wb.quote(String(body['operation'] ?? 'generate'), body['request'] as Rec, endpointId))
@@ -380,7 +386,8 @@ export function createApiHandler(deps: WebDeps): (req: IncomingMessage, res: Ser
         return ok(inspectImage(String(wb.store.getAsset(String(body['asset_id']))['path'])))
       }
       if (path === 'recover' && method === 'POST') {
-        const { recoverRequest } = await import('../core/recovery.ts')
+        const { recoverRequest, recoverUploadedPng } = await import('../core/recovery.ts')
+        if (upload()) return ok(recoverUploadedPng(upload().data))
         const source = body['asset_id'] ? String(wb.store.getAsset(String(body['asset_id']))['path']) : String(body['record_path'])
         return ok(await recoverRequest(source))
       }
@@ -557,7 +564,7 @@ export function createApiHandler(deps: WebDeps): (req: IncomingMessage, res: Ser
       // ---- backups（整库快照：凭据脱敏导出、预览、原子恢复） ----
       if (path === 'backups/export' && method === 'GET') {
         const { Backup } = await import('./backup.ts')
-        const result = new Backup(wb).export()
+        const result = new Backup(wb).export({ includeCredentials: q('credentials') !== 'omit' })
         const fsp = await import('node:fs/promises')
         const name = result.path.slice(result.path.lastIndexOf('\\') + 1).slice(result.path.lastIndexOf('/') + 1)
         sendFile(res, new Uint8Array(await fsp.readFile(result.path)), 'application/zip', name)
@@ -585,9 +592,11 @@ export function createApiHandler(deps: WebDeps): (req: IncomingMessage, res: Ser
     } catch (error) {
       const name = (error as Error).name
       if (error instanceof HttpStatus) return json(res, error.status, { error: error.message })
+      if (error instanceof SchedulePauseError) return json(res, 409, { error: error.message, code: 'SCHEDULE_PAUSE_FAILED' })
+      if (name === 'ScheduleInputError') return json(res, 400, { error: (error as Error).message })
       if (name === 'FolderOpenError') return json(res, 503, { error: (error as Error).message, code: 'FOLDER_OPEN_FAILED' })
-      if (name === 'ConflictError' || /已被更新|已被修改|冲突|已停止/.test((error as Error).message)) return json(res, 409, { error: (error as Error).message })
-      if (name === 'KeyError' || /不存在/.test((error as Error).message)) return json(res, 404, { error: (error as Error).message })
+      if (error instanceof ConflictError || /已被更新|已被修改|冲突|已停止/.test((error as Error).message)) return json(res, 409, { error: (error as Error).message })
+      if (error instanceof KeyError || /不存在/.test((error as Error).message)) return json(res, 404, { error: (error as Error).message })
       if (name === 'NovelAIError') return json(res, 400, { error: (error as Error).message })
       if (name === 'TypeError' || name === 'ZodError') return json(res, 400, { error: '参数校验失败', details: (error as Error).message })
       if (name === 'HTTPError' || name === 'FetchError') return json(res, 503, { error: '网络连接失败，请检查服务地址和代理' })

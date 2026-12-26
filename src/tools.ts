@@ -1,5 +1,6 @@
 /** Model-facing tool definitions replacing the 0.7.0 MCP stdio server. */
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { Context } from '@deepseek-ai/cordis'
 import { Workbench, VERSION, MODELS, PREPARED_OPS, guide as readGuide, publicJob } from './workbench/app.ts'
 import { NovelAIError } from './core/client.ts'
@@ -259,6 +260,17 @@ const LEGACY_TOOLS = new Set([
   'nai_library_delete', 'nai_schedule_delete', 'nai_workbench_submit', 'nai_job_cancel', 'nai_queue_pause',
 ])
 
+// PTC 模式只向模型声明 run_code，工具列表无法反映程序内部可用的绑定。
+// 记录每个作用域实际注册的本插件工具，按 DSH 的继承顺序读取。
+const scopedCounts = new WeakMap<object, number>()
+export function scopedToolCount(agent: object): number {
+  for (const scope of scopeChainOf(agent)) {
+    const count = scopedCounts.get(scope)
+    if (count !== undefined) return count
+  }
+  return 0
+}
+
 export function registerTools(ctx: Context, wb: Workbench, options: { legacyTools?: boolean } = {}): void {
   const registeredNames: string[] = []
   // Retired definitions are never registered unless a caller explicitly opts in.
@@ -432,27 +444,22 @@ export function registerTools(ctx: Context, wb: Workbench, options: { legacyTool
         output['policy'] = policy
         return output
       }
-      const report: Rec[] = []
-      let primary: Rec | null = null
-      for (const item of selected) {
+      // 每个站点独立查询，慢接口不应串行阻塞其他站点。保留设置顺序与真正的默认接口。
+      const report = await Promise.all(selected.map(async (item): Promise<Rec> => {
         const mode = (item['free_mode'] ?? 'official') as 'official' | 'opus' | 'none'
         const base = { id: item['id'], name: item['name'], base_url: item['base_url'], official: item['official'], free_mode: mode, v5_share: item['v5_share'], active: item['active'], subscription_note: item['subscription_note'], subscription_expires: item['subscription_expires'] }
         try {
           const credits = await wb.executor.credits(exec.signal, String(item['id']))
           const allowance = await wb.endpointAllowance(String(item['id']))
-          const entry = { ...base, ok: true, credits, allowance, default_model_eligibility: eligibilityOf(credits, mode, allowance) }
-          report.push(entry)
-          if (item['active'] === true || !primary) primary = entry
+          return { ...base, ok: true, credits, allowance, default_model_eligibility: eligibilityOf(credits, mode, allowance) }
         } catch (error) {
-          report.push({ ...base, ok: false, error: (error as Error).message })
+          return { ...base, ok: false, error: (error as Error).message }
         }
-      }
-      if (!primary) throw new Error(String(report[0]?.['error'] ?? '接口额度查询失败'))
-      const { ok: _ok, ...head } = primary
-      void _ok
-      // Repeating the active endpoint at the top level doubled the payload; the
-      // array already carries it. A single endpoint needs no array at all.
-      return report.length === 1 ? head : { active_endpoint: primary['id'], endpoints: report }
+      }))
+      if (!report.some((row) => row.ok)) throw new Error(String(report[0]?.error ?? '接口额度查询失败'))
+      if (report.length > 1) return { active_endpoint: selected.find((row) => row.active)?.id, endpoints: report }
+      const { ok: _, ...head } = report[0]!
+      return head
     },
   })
 
@@ -1152,6 +1159,7 @@ function publicJobs<T>(value: T): T {
       time: { type: 'string', description: 'daily / weekly 的本地时钟时间（HH:MM）' },
       weekdays: { type: 'array', items: { type: 'number' }, description: 'weekly 的星期数组（0=周日..6=周六 或 1..7）' },
       interval_minutes: { type: 'number', description: 'interval 的间隔分钟数（>=1）' },
+      expression: { type: 'string', description: 'cron 的表达式，如 0 9 * * *，按 timezone 解释' },
       at: { type: 'string', description: 'once 的触发时间（YYYY-MM-DD HH:MM 或带时区 ISO 8601）' },
       rrule: { type: 'string', description: 'RFC 5545 规则（DTSTART...\\nRRULE:...），提供时优先于 kind' },
       timezone: { type: 'string', description: 'IANA 时区，默认 Asia/Shanghai' },
@@ -1163,7 +1171,10 @@ function publicJobs<T>(value: T): T {
       fixed_negative_prompt: { type: 'string', description: '固定负面提示词' },
       library_refs: { type: 'array', items: { type: 'string' }, description: '绑定的资料库条目 ID 列表，触发时自动用 nai_library_read 读取最新设定' },
       model: { type: 'string', description: '生图模型，默认 nai-diffusion-5-full' },
-      v5_tier: { type: 'string', enum: ['high', 'medium'], description: 'V5 档位' },
+      v5_tier: GENERATE_PARAMETERS.v5_tier,
+      width: { type: 'number', description: '生图宽度，需同时指定 height，均为 64 的倍数' },
+      height: { type: 'number', description: '生图高度，需同时指定 width，均为 64 的倍数' },
+      seed: GENERATE_PARAMETERS.seed,
       count: { type: 'number', description: '每次生成张数（1–20，默认 1）' },
       output_subdir: { oneOf: [GENERATE_PARAMETERS.output_subdir, { type: 'null' }], description: '任务专属分类子目录，单层目录名' },
       endpoint: ENDPOINT_PARAMETER,
@@ -1224,8 +1235,8 @@ function publicJobs<T>(value: T): T {
     name: 'nai_gallery_read',
     description: '只读查询生成历史，可按文本、模型、角色资料、画师资料、计划 ID、状态、收藏/归档和 ISO 时间筛选，返回分页摘要及原图路径；传 id 可精确读取单条作品及其素材。角色/画师筛选按资料提示词标签匹配作品提示词内容（角色取主提示词首个 tag，画师取主提示词），忽略大小写，不看来源记录。不回传运行上下文/凭据、不修改记录、不生成。完整来源配方仅按用户意图设include_recipe:true；任务执行状态用nai_workbench_status({job_id})精读。',
     parameters: {
-      id: { type: 'string', description: '精确任务/作品 ID；提供时忽略筛选与分页，返回该条记录' },
-      query: { type: 'string', description: '搜索提示词或任务 ID' },
+      id: { type: 'string', description: '精确读取单条作品。不能同时传筛选条件或非默认分页' },
+      query: { type: 'string', description: '搜索提示词、任务 ID 或批次 ID' },
       offset: { type: 'number', description: '分页偏移，默认0' },
       limit: { type: 'number', description: '每页1–100，默认20' },
       model: { type: 'string', description: '精确模型 ID' },
@@ -1320,6 +1331,11 @@ function publicJobs<T>(value: T): T {
     },
   })
 
+  const scope = scopeOf(ctx)
+  if (scope) ctx.effect(() => {
+    scopedCounts.set(scope, registeredNames.length)
+    return () => { scopedCounts.delete(scope) }
+  }, 'nai scoped tools')
 }
 
 function toolFailure(error: unknown): unknown {

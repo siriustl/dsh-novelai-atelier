@@ -1,6 +1,7 @@
 /** NovelAI image API client. */
 import { ProxyAgent } from 'undici'
 import { VERSION } from '../version.ts'
+import { percentLabel } from './quota.ts'
 
 export const DEFAULT_IMAGE_URL = 'https://image.novelai.net'
 export const MAX_RESPONSE_BYTES = 64 * 1024 * 1024
@@ -146,7 +147,7 @@ export function checkFreeEligibility(r: { width: number; height: number; steps: 
     const apiUsageNote = r.isV5 && usage?.isNegative === true
       ? 'V5 usage is negative (allowance exhausted)'
       : r.isV5 && apiPercent !== null
-        ? `V5 allowance left: ${apiPercent}%${purchasedPercent !== null ? ` (+${purchasedPercent}% purchased)` : ''}`
+        ? `V5 allowance left: ${percentLabel(apiPercent)}${purchasedPercent !== null ? ` (+${percentLabel(purchasedPercent)} purchased)` : ''}`
         : null
     return {
       eligible: reasons.length === 0, estimated_anlas: reasons.length === 0 ? 0 : null, reasons,

@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Workbench, workbenchDirectory, VERSION } from './workbench/app.ts'
 import { registerOnDemandTools } from './bootstrap.ts'
 import { registerTools } from './tools.ts'
-import { createApiHandler } from './workbench/web.ts'
+import { createApiHandler, type WebPeer } from './workbench/web.ts'
 import type { DshScheduleService } from './workbench/dshSchedule.ts'
 import { registerPromptingSkill, type ToolExposure } from './runtime.ts'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
@@ -13,6 +13,12 @@ import type { Rec } from './workbench/store.ts'
 
 export const name = 'dsh-novelai-atelier'
 export const inject: string[] = []
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'webserver/index-inject'(table: Rec[], peer: WebPeer): void
+  }
+}
 
 export interface Config {
   token: string
@@ -27,7 +33,7 @@ export interface Config {
 export const Config: Schema<Config> = Schema.object({
   token: Schema.string().role('secret').default('').description('NovelAI 令牌；留空使用工作台保存的令牌'),
   outputDirectory: Schema.string().default('').description('图片输出目录；留空使用工作台设置'),
-  proxyUrl: Schema.string().default('').description('HTTP(S) 代理地址；留空使用工作台设置'),
+  proxyUrl: Schema.string().default('').description('HTTP(S) 或 SOCKS5 代理地址，留空使用工作台设置'),
   startWorker: Schema.boolean().default(true).description('启动常驻任务队列'),
   apiPrefix: Schema.string().default('/api/nai').description('工作台 API 路由前缀'),
   toolExposure: Schema.union(['global', 'scoped']).default('global').description('完整工具曝光：global全局；scoped仅NAI模式或当前已启用会话'),
@@ -35,7 +41,8 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 interface WebServerLike {
-  register(route: { kind: 'prefix'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }): () => void
+  register(route: { kind: 'prefix'; path: string; auth: 'required'; handler: (req: IncomingMessage, res: ServerResponse, peer?: WebPeer) => Promise<void> }): () => void
+  collectIndexInjections?: (peer: WebPeer) => unknown[]
   tapIndex(transform: (html: string) => string): () => void
 }
 
@@ -82,14 +89,25 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.inject(['webServer', 'connection'], (webCtx) => webCtx.effect(() => {
     const webServer = webCtx.get('webServer') as WebServerLike
-    const connection = webCtx.get('connection') as { requestRejection(req: IncomingMessage): 401 | 403 | undefined }
-    if (!webServer || !connection?.requestRejection) {
-      logger.warn('Authenticated Web services unavailable; workbench API not mounted')
-      return () => {}
-    }
-    const handle = createApiHandler({ workbench: wb, async checkRequest(req) { return connection.requestRejection(req) === undefined } })
-    const routeDispose = webServer.register({ kind: 'prefix', path: prefix, handler: async (req, res) => { await handle(req, res, prefix) } })
-    const indexDispose = webServer.tapIndex((html) => html.replace('</head>', `<script>window.__NAI_ATELIER_API_PREFIX__=${JSON.stringify(prefix)};</script></head>`))
+    const connection = webCtx.get('connection') as { requestRejection?(req: IncomingMessage): 401 | 403 | undefined }
+    // 新版 WebServer 先检查来源与身份，再将 Peer 交给路由。工作台只对所有者开放。
+    const handle = createApiHandler({
+      workbench: wb,
+      async checkRequest(req, peer) {
+        if (peer) return peer.principal.kind === 'owner'
+        return typeof connection.requestRejection === 'function' && connection.requestRejection(req) === undefined
+      },
+    })
+    const routeDispose = webServer.register({
+      kind: 'prefix', path: prefix, auth: 'required',
+      async handler(req, res, peer) { await handle(req, res, prefix, peer) },
+    })
+    // 官方桌面壳通过启动消息读取结构化注入，不经过 HTML 字符串变换。
+    const indexDispose = webServer.collectIndexInjections
+      ? webCtx.on('webserver/index-inject', (table: Rec[]) => {
+        table.push({ kind: 'global', name: '__NAI_ATELIER_API_PREFIX__', value: prefix })
+      })
+      : webServer.tapIndex((html) => html.replace('</head>', `<script>window.__NAI_ATELIER_API_PREFIX__=${JSON.stringify(prefix)};</script></head>`))
     logger.info('Workbench API: %s/api/* (v%s)', prefix, VERSION)
     return () => { indexDispose(); routeDispose() }
   }, 'dsh-novelai-atelier web routes'))

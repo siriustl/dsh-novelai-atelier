@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { inspectImage } from './metadata.ts'
+import { inspectImage, inspectPng } from './metadata.ts'
 import { MODEL_IDS, GenerationRequestSchema, validateRequest, compileRequest, isV5Medium, type GenerationRequest } from './models.ts'
 import {
   AugmentRequestSchema, EncodeVibeRequestSchema, EnhanceRequestSchema, Img2ImgRequestSchema,
@@ -20,7 +20,7 @@ const MAX_RECEIPT_BYTES = 8 * 1024 * 1024
 // receipts stay readable.
 const OPERATION_ID = /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}(?:-[a-f0-9])?$|^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{10}$/u
 
-const SCHEMAS: Record<string, z.ZodTypeAny> = {
+const SCHEMAS: Record<string, z.ZodType> = {
   generate: GenerationRequestSchema,
   img2img: Img2ImgRequestSchema,
   inpaint: InpaintRequestSchema,
@@ -35,6 +35,8 @@ const STATUSES = new Set(['prepared', 'submitted', 'response_received', 'generat
 // These exact hashes were paired with submitted model IDs in successful original API receipts.
 const OBSERVED_MODEL_HASHES: Record<string, string> = {
   '0ADF9AB7': 'nai-diffusion-5-full', 'DB276663': 'nai-diffusion-5-curated',
+  // 实测 V5 Full 图生图叠加精确参考的 PNG 与生成回执。
+  '81E2A1BD': 'nai-diffusion-5-full',
   '4BDE2A90': 'nai-diffusion-4-5-full', 'C02D4F98': 'nai-diffusion-4-5-curated',
   '657484A5': 'nai-diffusion-5-full', '1229B44F': 'nai-diffusion-4-5-full',
   '5BB76870': 'nai-diffusion-4-5-curated',
@@ -386,9 +388,13 @@ function resolveModel(comment: Record<string, unknown>, metadata: Record<string,
   return null
 }
 
-function recoverImage(path: string, modelOverride: string | null): Record<string, unknown> {
-  const result = newResult(path, 'image_metadata')
-  const inspected = inspectImage(path) as Record<string, unknown>
+/** 浏览器选图时仅在内存中读取 PNG，文件名不参与本地路径解析。 */
+export function recoverUploadedPng(data: Uint8Array): Record<string, unknown> {
+  return recoverImage(inspectPng(data, ''), null)
+}
+
+function recoverImage(inspected: Record<string, unknown>, modelOverride: string | null): Record<string, unknown> {
+  const result = newResult(String(inspected['path']), 'image_metadata')
   const metadata = inspected['metadata'] as Record<string, unknown>
   const comment = (metadata['Comment'] ?? metadata['comment']) as Record<string, unknown> | undefined
   const unknownFields = result['unknown_fields'] as string[]
@@ -463,6 +469,7 @@ function recoverImage(path: string, modelOverride: string | null): Record<string
     'stream', 'dynamic_thresholding_percentile', 'dynamic_thresholding_mimic_scale', 'cfg_sched_eligibility',
     'uncond_per_vibe', 'wonky_vibe_correlation', 'extra_passthrough_testing', 'add_original_image', 'img2img',
     'begin_from_sigma', 'params_version', 'image_format'])
+  if (operation === 'img2img' && comment['pure_t2i'] === false) understood.add('pure_t2i')
   for (const key of Object.keys(comment)) if (!understood.has(key)) unsupportedFields.push(`unrecognized_metadata.${key}`)
   const passthrough = comment['extra_passthrough_testing']
   if (passthrough != null) {
@@ -516,7 +523,7 @@ export function recoverRequest(sourcePath: string, modelOverride?: string | null
   if (modelOverride != null && !(MODEL_IDS as readonly string[]).includes(modelOverride))
     throw new Error('model_override must be one of the four supported model IDs')
   if (path.toLowerCase().endsWith('.json')) return recoverReceipt(path, modelOverride ?? null)
-  return Promise.resolve(recoverImage(path, modelOverride ?? null))
+  return Promise.resolve(recoverImage(inspectImage(path), modelOverride ?? null))
 }
 
 export type { ServiceConfig }

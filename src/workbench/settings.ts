@@ -3,11 +3,11 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { defaultOutputDir } from '../core/service.ts'
+import { checkProxyUrl } from '../core/proxy.ts'
 import type { Store, Rec } from './store.ts'
 
-export function checkUrl(value: string, optional = false): string {
+export function checkUrl(value: string): string {
   const trimmed = value.trim().replace(/\/+$/u, '')
-  if (!trimmed && optional) return ''
   let url: URL
   try { url = new URL(trimmed) } catch { throw new Error('地址需要是 HTTP(S) URL，不能含用户名、密码、查询或片段') }
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.hostname || url.username || url.password || url.search || url.hash)
@@ -38,6 +38,7 @@ export interface EndpointRecord {
 export interface EndpointTarget {
   id: string
   name: string
+  enabled: boolean
   baseUrl: string
   token: string
   v5Share: number
@@ -207,15 +208,21 @@ export class Settings {
     return (chosen ?? list.find((item) => item.enabled))?.id ?? ''
   }
 
-  /** Connection target for generation; `endpointId` overrides the configured default. */
-  target(endpointId?: string): EndpointTarget {
+  private selectedEndpoint(endpointId?: string): EndpointRecord | undefined {
     const raw = this.raw()
     const list = this.endpointsOf(raw)
-    const chosen = endpointId ? list.find((item) => item.id === endpointId) : list.find((item) => item.id === this.activeIdOf(raw, list))
+    const id = endpointId || this.activeIdOf(raw, list)
+    return list.find(item => item.id === id)
+  }
+
+  /** Connection target for generation; `endpointId` overrides the configured default. */
+  target(endpointId?: string): EndpointTarget {
+    const chosen = this.selectedEndpoint(endpointId)
     if (!chosen) throw new Error(endpointId ? '指定的接口不存在' : '尚未配置可用的 NovelAI 接口')
+    if (!chosen.enabled) throw new Error(`接口「${chosen.name}」已停用，本次未提交`)
     if (!chosen.token) throw new Error(`接口「${chosen.name}」缺少令牌`)
     return {
-      id: chosen.id, name: chosen.name, baseUrl: chosen.base_url, token: chosen.token,
+      id: chosen.id, name: chosen.name, enabled: chosen.enabled, baseUrl: chosen.base_url, token: chosen.token,
       v5Share: v5ShareOf(chosen), official: isOfficialBaseUrl(chosen.base_url), freeMode: freeModeOf(chosen),
     }
   }
@@ -227,17 +234,13 @@ export class Settings {
 
   /** Optional site session used to read an allowance the API key cannot see. */
   quotaTarget(endpointId?: string): { url: string; token: string } | null {
-    const raw = this.raw()
-    const list = this.endpointsOf(raw)
-    const chosen = endpointId ? list.find((item) => item.id === endpointId) : list.find((item) => item.id === this.activeIdOf(raw, list))
-    if (!chosen?.quota_url || !chosen.quota_token) return null
+    const chosen = this.selectedEndpoint(endpointId)
+    if (!chosen?.enabled || !chosen.quota_url || !chosen.quota_token) return null
     return { url: chosen.quota_url, token: chosen.quota_token }
   }
 
   naiToken(): string {
-    const list = this.endpointsOf(this.raw())
-    const chosen = list.find((item) => item.enabled)
-    return chosen?.token ?? this.fallbackToken()
+    return this.selectedEndpoint()?.token ?? ''
   }
 
   public(): Rec {
@@ -283,7 +286,7 @@ export class Settings {
       if (typeof values['onboarding_complete'] !== 'boolean') throw new Error('引导状态无效')
       raw['onboarding_complete'] = values['onboarding_complete']
     }
-    if ('proxy_url' in values) raw['proxy_url'] = checkUrl(String(values['proxy_url']), true)
+    if ('proxy_url' in values) raw['proxy_url'] = checkProxyUrl(String(values['proxy_url']))
     if ('output_directory' in values) {
       const text = String(values['output_directory']).trim()
       if (!text || text.includes('\0')) throw new Error('请选择有效的图片保存目录')
@@ -403,11 +406,12 @@ export class Settings {
 
   freeze(): Rec {
     const raw = this.raw()
-    let target: EndpointTarget | null = null
-    try { target = this.target() } catch { target = null }
+    const list = this.endpointsOf(raw)
+    const activeId = this.activeIdOf(raw, list)
+    const target = list.find((entry) => entry.id === activeId)
     return {
       ...(target ? { endpoint_id: target.id } : {}),
-      nai_base_url: target?.baseUrl ?? String(raw['nai_base_url']), proxy_url: raw['proxy_url'],
+      nai_base_url: target?.base_url ?? String(raw['nai_base_url']), proxy_url: raw['proxy_url'],
       output_directory: raw['output_directory'],
       retry_delay_seconds: raw['retry_delay_seconds'], retry_max_attempts: raw['retry_max_attempts'],
     }

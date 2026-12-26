@@ -6,9 +6,13 @@ import { api, uploadFile, assetThumb, assetUrl, fileUrl, type Rec } from '../api
 import { DraftSaveQueue, type DraftSaveStatus } from '../draft-save.ts'
 import { Icon, type IconName } from '../icons.tsx'
 import { ImagePreview } from '../image.tsx'
-import { modelLabel, operationLabel } from '../format.ts'
+import { ImageDrop } from '../image-drop.tsx'
+import { modelLabel, operationLabel, SIZE_PRESETS } from '../format.ts'
 import { readPendingDraft, cachePendingDraft, clearPendingDraft } from '../draft-cache.ts'
 import { MaskEditor } from './mask.tsx'
+import { VariantsModal } from './variants.tsx'
+import { Estimate } from './estimate.tsx'
+import { axes, seedModes, readVariants, type Plan } from '../variants.ts'
 import { splitPromptText } from '../../src/core/promptText.ts'
 import { appendScenePrompt, appendPresetCharacters } from '../../src/workbench/library.ts'
 
@@ -19,13 +23,6 @@ const SAMPLERS: Array<[string, string]> = [
   ['k_dpmpp_2s_ancestral', 'DPM++ 2S Ancestral'],
   ['k_dpmpp_2m', 'DPM++ 2M'],
   ['k_dpmpp_sde', 'DPM++ SDE'],
-]
-const SIZE_PRESETS: Array<[string, number, number]> = [
-   ['竖版 832×1216', 832, 1216],
-   ['方形 1024×1024', 1024, 1024],
-   ['横版 1216×832', 1216, 832],
-   ['宽屏 1344×768 (16:9)', 1344, 768],
-   ['小图 512×768 (速览)', 512, 768],
 ]
 /** Operations the panel drives. */
 const OPERATIONS: Array<[string, string]> = [
@@ -128,7 +125,8 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
   const [count, setCount] = r.useState<number>(1)
   const [seedMode, setSeedMode] = r.useState<string>('increment')
   const [variantsOpen, setVariantsOpen] = r.useState(false)
-  const [variants, setVariants] = r.useState<string>('')
+  const [variants, setVariants] = r.useState<Plan | null>(null)
+  const [estimate, setEstimate] = r.useState<Rec | null>(null)
   const [libraryOpen, setLibraryOpen] = r.useState(false)
   const [libraryKind, setLibraryKind] = r.useState('character')
   const [libraryRows, setLibraryRows] = r.useState<Rec[]>([])
@@ -162,8 +160,8 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
   const recentJobs = ((state.bootstrap?.['jobs'] ?? []) as Rec[]).slice(0, 6)
   const latestArtwork = recentJobs.find((job) => (job['assets'] as Rec[] | undefined)?.some((asset) => String(asset['mime']).startsWith('image/')))
   const latestAsset = (latestArtwork?.['assets'] as Rec[] | undefined)?.find((asset) => String(asset['mime']).startsWith('image/'))
-  const comparisonCount = operation === 'generate' ? variants.split('\n').filter((line) => line.trim()).length : 0
-  const effectiveCount = IMAGE_OPS.has(operation) ? 1 : comparisonCount || count
+  const comparison = operation === 'generate' ? variants : null
+  const effectiveCount = IMAGE_OPS.has(operation) ? 1 : comparison?.rows.length ?? count
   const set = (patch: Rec): void => {
     const next = { ...latestRequest.current, ...patch }
     for (const [key, value] of Object.entries(patch)) if (value === undefined) delete next[key]
@@ -191,6 +189,7 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
     }
     latestRequest.current = next
     latestOperation.current = op
+    if (busy === 'source') { sourceUploadVersion.current++; setBusy('') }
     setRequest(next)
     setOperationState(op)
     void saver.enqueue({ operation: op, request: next })
@@ -256,6 +255,7 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
       await saver.flush()
       const reset = await api<Rec>('/draft/reset', 'POST', { revision: saver.revision, draft_id: draftId })
       sourceUploadVersion.current++
+      setVariants(null)
       setBusy('')
       saverRef.current = { id: draftId, queue: new DraftSaveQueue(Number(reset['revision']), (patch, revision) => state.patchDraft({ ...patch, id: draftId }, revision), 250) }
       latestRequest.current = structuredClone(reset['request'])
@@ -300,6 +300,16 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
       setOkMsg('参数有效')
     } catch (e) { setError((e as Error).message) } finally { setBusy('') }
   }
+  const batchRequest = (): Rec => {
+    const request = structuredClone(latestRequest.current)
+    const op = latestOperation.current
+    const plan = op === 'generate' ? variants : null
+    return {
+      operation: op, request, count: IMAGE_OPS.has(op) ? 1 : plan?.rows.length ?? count,
+      seed_mode: plan?.seedMode ?? seedMode,
+      ...(plan ? { variants: readVariants(plan.axis, plan.input, request.v5_tier === 'medium') } : {}),
+    }
+  }
   const doSubmit = async (): Promise<void> => {
     if (submitting.current) return
     if (needsImage && !String(request['image_path'] ?? '')) { setError('请先上传源图'); return }
@@ -315,16 +325,7 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
     setBusy('submit'); setError(null); setOkMsg(null)
     try {
       await saver.flush()
-      const body: Rec = {
-        operation: latestOperation.current, request: structuredClone(latestRequest.current),
-        count: IMAGE_OPS.has(latestOperation.current) ? 1 : count, seed_mode: seedMode,
-        draft_revision: saver.revision, draft_id: draftId,
-      }
-      if (operation === 'generate' && variants.trim()) {
-        const parsed = variants.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line) as Rec)
-        if (parsed.some((v) => !(v instanceof Object) || Array.isArray(v))) throw new Error('每行参数对照必须是 JSON 对象')
-        if (parsed.length) body['variants'] = parsed
-      }
+      const body: Rec = { ...batchRequest(), draft_revision: saver.revision, draft_id: draftId }
       const fingerprint = JSON.stringify(body)
       if (submissionKey.current?.fingerprint !== fingerprint) submissionKey.current = { fingerprint, key: crypto.randomUUID() }
       const result = await api<Rec>('/jobs', 'POST', body, { 'Idempotency-Key': submissionKey.current.key })
@@ -413,7 +414,7 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
       setOkMsg('已设为遮罩')
     }
   }
-  const imageField = needsImage ? h('div', { className: 'nai-row', style: { marginBottom: 10 } },
+  const imageField = needsImage ? h(ImageDrop, { label: '源图投放区', onImage: uploadSource },
     imagePath ? h('img', { alt: '图像预览', src: fileUrl(imagePath), style: { height: 72, borderRadius: 8, border: '1px solid var(--nai-border-soft)' } }) : null,
     h('label', { className: 'nai-btn', style: { display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' } },
       h(Icon, { name: 'upload' }),
@@ -422,11 +423,11 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
         type: 'file', accept: 'image/png,image/jpeg,image/webp', className: 'nai-file-input',
         onChange: (e: Rec) => {
           const file = (e.target as HTMLInputElement).files?.[0]
+          e.target.value = ''
           if (file) void uploadSource(file)
         },
       })),
     imagePath ? Button({ small: true, ghost: true, icon: 'sliders', onClick: () => { setPrepResult(null); setPrepareOpen(true) } }, '准备画布') : null,
-    h('span', { className: 'hint', style: { color: 'var(--nai-faint)', fontSize: 11 } }, 'PNG / JPEG / WebP，原图不会被修改'),
   ) : null
 
   const maskPath = String(request['mask_path'] ?? '')
@@ -529,7 +530,7 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
         h('div', { className: 'nai-save-state', 'data-save-status': saveStatus, role: 'status' },
           h(Icon, { name: saveStatus === 'failed' ? 'alert' : saveStatus === 'saving' ? 'loader' : 'check', className: saveStatus === 'saving' ? 'nai-spin' : '' }),
           saveStatus === 'failed' ? '未同步' : saveStatus === 'saving' ? '同步中' : '已同步'),
-        Button({ icon: 'play', iconOnly: true, kind: 'primary', title: '执行当前操作', disabled: busy !== '' || saveStatus === 'failed' || !tokenReady, onClick: () => void doSubmit() }))),
+        Button({ icon: 'play', iconOnly: !comparison, kind: 'primary', title: '执行当前操作', disabled: busy !== '' || saveStatus === 'failed' || !tokenReady, onClick: () => void doSubmit() }, comparison ? `对照 × ${effectiveCount}` : null))),
     saveStatus === 'failed' ? h('div', { className: 'nai-save-recovery', role: 'alert' },
       h('div', null, h('strong', null, '本地编辑尚未保存'), h('p', null, saver.error)),
       h('div', { className: 'nai-row' },
@@ -751,16 +752,21 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
         onChange: (e: Rec) => set({ output_subdir: (e.target as HTMLInputElement).value || undefined }),
       })),
       h('div', { className: 'nai-row' },
-        IMAGE_OPS.has(operation) ? null : Field({ label: '数量' }, Num({ value: count, onChange: (v) => setCount(v ?? 1), min: 1, max: 50, style: { width: 70 } })),
-        IMAGE_OPS.has(operation) ? null : Field({ label: '种子模式' }, Select({
+        IMAGE_OPS.has(operation) || comparison ? null : Field({ label: '数量' }, Num({ value: count, onChange: (v) => setCount(v ?? 1), min: 1, max: 50, style: { width: 70 } })),
+        IMAGE_OPS.has(operation) || comparison ? null : Field({ label: '种子模式' }, Select({
           value: seedMode, onChange: setSeedMode,
-          options: [{ value: 'increment', label: '递增' }, { value: 'fixed', label: '固定' }, { value: 'random', label: '随机' }],
+          options: seedModes,
         })),
-        operation === 'generate' ? Button({ onClick: () => setVariantsOpen(true) }, '参数对照…') : null,
+        operation === 'generate' ? Button({ onClick: () => setVariantsOpen(true), disabled: busy === 'submit' }, comparison ? '编辑对照' : '参数对照…') : null,
+        comparison ? h('span', { className: 'nai-plan-summary' },
+          `${axes[comparison.axis].label} · ${effectiveCount} 组 · ${seedModes.find((m) => m.value === comparison.seedMode)?.label}种子`) : null,
+        comparison ? Button({ small: true, kind: 'ghost', onClick: () => setVariants(null), disabled: busy === 'submit' }, '清除对照') : null,
       ),
       h('div', { className: 'nai-row nai-command-bar' },
         h('span', { className: 'nai-command-context' }, `${effectiveCount} 次`),
         Button({ icon: 'check', kind: 'ghost', onClick: () => void doValidate(), disabled: busy !== '' || saveStatus === 'failed' }, busy === 'validate' ? '校验中…' : '校验参数'),
+        Button({ icon: 'coins', title: '读取当前接口额度并估算整批费用，不提交生成', disabled: busy !== '' || !tokenReady,
+          onClick: () => { try { setEstimate(batchRequest()) } catch (e) { setError((e as Error).message) } } }, '费用预估'),
         h('span', { style: { flex: 1 } }),
         Button({
           kind: 'primary', icon: 'play', onClick: () => void doSubmit(), disabled: busy !== '' || saveStatus === 'failed' || !tokenReady,
@@ -800,7 +806,8 @@ export function WorkspacePanel({ state }: { state: WorkbenchState }): Rec {
         )))
       : Empty({ text: '该分类暂无资料，请先在资料库面板创建' })) : null,
     uploadOpen ? h(UploadModal, { onClose: () => setUploadOpen(false), onFile: uploadReference }) : null,
-    variantsOpen ? h(VariantsModal, { onClose: () => setVariantsOpen(false), value: variants, onChange: setVariants }) : null,
+    estimate ? h(Estimate, { batch: estimate, onClose: () => setEstimate(null) }) : null,
+    variantsOpen ? h(VariantsModal, { onClose: () => setVariantsOpen(false), value: variants, onChange: setVariants, medium: request['v5_tier'] === 'medium', seed: request['seed'] }) : null,
     maskOpen && imagePath ? h(MaskEditor, {
       imagePath,
       onClose: () => setMaskOpen(false),
@@ -934,6 +941,7 @@ function CharacterEditor({ request, set, isV5, saveToLibrary }: { request: Rec; 
 function UploadModal({ onClose, onFile }: { onClose: () => void; onFile: (file: File, kind: 'vibe' | 'precise') => Promise<void> }): Rec {
   const r = R()
   const [error, setError] = r.useState<string | null>(null)
+  const precise = (file: File) => void onFile(file, 'precise').catch((err) => setError((err as Error).message))
   return h(Modal, { title: '上传参考', onClose },
     ErrorBox({ error }),
     h('p', { style: { color: 'var(--nai-dim)', fontSize: 12 } },
@@ -947,23 +955,15 @@ function UploadModal({ onClose, onFile }: { onClose: () => void; onFile: (file: 
             if (file) void onFile(file, 'vibe').catch((err) => setError((err as Error).message))
           },
         })),
-      h('label', { className: 'nai-btn' }, '选择参考图片',
-        h('input', {
-          type: 'file', accept: 'image/png,image/jpeg,image/webp', className: 'nai-file-input',
-          onChange: (e: Rec) => {
-            const file = (e.target as HTMLInputElement).files?.[0]
-            if (file) void onFile(file, 'precise').catch((err) => setError((err as Error).message))
-          },
-        })),
+      h(ImageDrop, { label: '精确参考投放区', onImage: precise },
+        h('label', { className: 'nai-btn' }, '选择参考图片',
+          h('input', {
+            type: 'file', accept: 'image/png,image/jpeg,image/webp', className: 'nai-file-input',
+            onChange: (e: Rec) => {
+              const file = (e.target as HTMLInputElement).files?.[0]
+              if (file) precise(file)
+            },
+          }))),
     ),
-  )
-}
-
-function VariantsModal({ onClose, value, onChange }: { onClose: () => void; value: string; onChange: (v: string) => void }): Rec {
-  return h(Modal, { title: '参数对照（每行一组 JSON 修改）', onClose, wide: true },
-    h('p', { style: { color: 'var(--nai-dim)', fontSize: 12 } },
-      '每行一个 JSON 对象，只允许 model/scale/steps/cfg_rescale/strength/noise/seed/sampler/quality_preset/negative_preset/prompt_suffix。示例：'),
-    h('pre', { style: { color: 'var(--nai-faint)', fontSize: 11, margin: '4px 0 8px' } }, '{"scale":5}\n{"scale":7,"prompt_suffix":"smile"}'),
-    h('textarea', { value, style: { minHeight: 140, width: '100%' }, onChange: (e: Rec) => onChange((e.target as HTMLTextAreaElement).value) }),
   )
 }

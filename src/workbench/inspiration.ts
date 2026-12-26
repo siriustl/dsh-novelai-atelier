@@ -5,6 +5,7 @@ import { connect } from 'node:net'
 import { promisify } from 'node:util'
 import { loadTagCatalog } from './tags.ts'
 import { VERSION } from '../version.ts'
+import { checkProxyUrl } from '../core/proxy.ts'
 
 export type PixivAiFilter = 'all' | 'exclude'
 type Source = 'danbooru' | 'pixiv' | 'aitag'
@@ -193,9 +194,8 @@ export class InspirationEngine {
     if (generation !== this.generation) throw failure('素材网络请求已停止', 'CLOSED')
     if (proxy === this.currentAgentUrl) return this.currentAgent ?? undefined
     if (proxy) {
-      try {
-        if (!['http:', 'https:'].includes(new URL(proxy).protocol)) throw new Error()
-      } catch { throw failure('素材代理地址无效，请配置 HTTP/HTTPS 代理端口（不支持 SOCKS）', 'PROXY_CONFIG') }
+      try { checkProxyUrl(proxy) }
+      catch (error) { throw failure((error as Error).message, 'PROXY_CONFIG') }
     }
     const previous = this.currentAgent
     this.currentAgent = proxy ? new ProxyAgent(proxy) : null

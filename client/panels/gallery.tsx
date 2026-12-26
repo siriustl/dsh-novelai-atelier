@@ -8,6 +8,10 @@ import { operationLabel, relativeTimeLabel } from '../format.ts'
 import { clearPendingDraft } from '../draft-cache.ts'
 import { ImageInspector, type InspectionImage } from '../image-inspector.tsx'
 import { computeShortestColumns } from '../masonry.tsx'
+import { Comparison, type Artwork } from '../comparison.tsx'
+import { recipeDraft } from '../recipe.ts'
+import { ParamsView } from '../params-view.tsx'
+import { describeVariant } from '../variants.ts'
 
 const localDayBoundary = (day: string, end: boolean): string => {
   const value = new Date(`${day}T00:00:00`)
@@ -42,7 +46,10 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
   const [error, setError] = r.useState<string | null>(null)
   const [preview, setPreview] = r.useState<Rec | null>(null)
   const [loading, setLoading] = r.useState(true)
-  const [selected, setSelected] = r.useState<Set<string>>(() => new Set())
+  const [selected, setSelected] = r.useState<Map<string, Rec>>(() => new Map())
+  const [pair, setPair] = r.useState<[Artwork, Artwork] | null>(null)
+  const [draftError, setDraftError] = r.useState<string | null>(null)
+  const [filtersOpen, setFiltersOpen] = r.useState(false)
   const [inspection, setInspection] = r.useState<{ images: InspectionImage[]; index: number } | null>(null)
   const [cleanExportOpen, setCleanExportOpen] = r.useState(false)
   const [cleanMode, setCleanMode] = r.useState('prompts')
@@ -86,9 +93,10 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
   const loadFilterOptions = (): void => {
     if (filterOptionsLoaded.current || filterOptionsPending.current) return
     filterOptionsPending.current = true
-    void Promise.all([api<Rec[]>('/library'), api<Rec[]>('/schedules')]).then(([libraries, schedules]) => {
+    void Promise.all([api<Rec[]>('/library'), api<Rec>('/schedules')]).then(([libraries, schedules]) => {
       setFilterLibraries(Array.isArray(libraries) ? libraries : [])
-      setFilterSchedules(Array.isArray(schedules) ? schedules : [])
+      // 只有旧计划写入了 gallery 的 schedule_id。DSH 原生任务由会话调用工具。
+      setFilterSchedules(schedules.legacy ?? [])
       filterOptionsLoaded.current = true
     }).catch((e) => setError((e as Error).message)).finally(() => { filterOptionsPending.current = false })
   }
@@ -122,7 +130,7 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
     return () => clearInterval(timer)
   }, [offset, query, favorite, archived, status, model, characterId, artistId, scheduleId, after, before])
 
-  r.useEffect(() => { setSelected(new Set()) }, [query, favorite, archived, status, model, characterId, artistId, scheduleId, after, before])
+  r.useEffect(() => { setSelected(new Map()) }, [query, favorite, archived, status, model, characterId, artistId, scheduleId, after, before])
   const previewVersion = r.useRef(0)
   const openPreview = (job: Rec): void => { previewVersion.current++; setPreview(job) }
   const closePreview = (): void => { previewVersion.current++; setPreview(null) }
@@ -150,13 +158,13 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
       // Keep the open preview in sync so favorite/archive buttons don't go stale.
       setPreview((p) => (p && ids.includes(String(p['id'])) ? { ...p, ...patch } : p))
       await load()
-      setSelected(new Set())
+      setSelected(new Map())
     } catch (e) { setError((e as Error).message) } finally { mutating.current = false; setActionBusy(false) }
   }
   const exportSelected = async (): Promise<void> => {
     if (mutating.current || !selected.size) return
     mutating.current = true; setActionBusy(true)
-    try { await downloadPost('/gallery/export', { ids: [...selected] }, 'atelier-artworks.zip') }
+    try { await downloadPost('/gallery/export', { ids: [...selected.keys()] }, 'atelier-artworks.zip') }
     catch (e) { setError((e as Error).message) } finally { mutating.current = false; setActionBusy(false) }
   }
   const cleanExportSelected = async (): Promise<void> => {
@@ -164,7 +172,7 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
     mutating.current = true; setActionBusy(true)
     try {
       await downloadPost('/gallery/clean-export', {
-        ids: [...selected],
+        ids: [...selected.keys()],
         mode: cleanMode,
         custom_text: customText.trim() || undefined,
       }, 'atelier-cleaned-artworks.zip')
@@ -179,6 +187,36 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
     const assets = (job['assets'] ?? []) as Rec[]
     return assets.find((a) => String(a['mime'] ?? '').startsWith('image/')) ?? null
   }
+  // 翻页保留选择顺序。当前页优先用轮询结果，包含刚完成的任务。
+  const candidates = selected.size === 2 ? [...selected].map(([id, job]) =>
+    items.find((row) => row.id === id) ?? job) : []
+  const canCompare = candidates.length === 2 && candidates.every((job) => firstAsset(job))
+  const artwork = (job: Rec): Artwork => {
+    const asset = firstAsset(job)!
+    return {
+      job, src: asset.id ? assetUrl(String(asset.id)) : fileUrl(String(asset.path)),
+      title: job.comparison ? describeVariant(job.comparison.parameters) : String(asset.name || job.id),
+    }
+  }
+  const useRecipe = async (job: Rec): Promise<void> => {
+    if (mutating.current) return
+    mutating.current = true
+    setActionBusy(true)
+    setDraftError(null)
+    try {
+      await api('/drafts', 'POST', { draft: recipeDraft(job) })
+      await state.refresh()
+      setPair(null)
+      state.go('create')
+    } catch (e) { setDraftError((e as Error).message) }
+    finally { mutating.current = false; setActionBusy(false) }
+  }
+  const filterCount = [model, characterId, artistId, scheduleId, after, before].filter(Boolean).length
+  const resetFilters = (batchId = ''): void => {
+    setModel(''); setCharacterId(''); setArtistId(''); setScheduleId(''); setAfter(''); setBefore('')
+    setQuery(batchId); setQueryInput(batchId); setFavorite(false); setStatus(''); setOffset(0)
+    if (!batchId) setArchived(false)
+  }
   const inspectionJobs = preview && !items.some((job) => job['id'] === preview['id']) ? [...items, preview] : items
   const inspectionImages: InspectionImage[] = inspectionJobs.flatMap((job) => {
     const request = (job['request'] ?? {}) as Rec
@@ -190,7 +228,8 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
 
   const galleryColumns = computeShortestColumns(items, galleryColumnCount, (job) => {
     const request = (job['request'] ?? {}) as Rec
-    const width = Number(request['width']), height = Number(request['height'])
+    const asset = firstAsset(job)
+    const width = Number(asset?.width ?? request.width), height = Number(asset?.height ?? request.height)
     return width > 0 && height > 0 ? 240 * height / width + 90 : 300
   })
 
@@ -201,13 +240,13 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
     const prompt = String(req['prompt'] ?? '')
     // Known request dimensions reserve the exact artwork box, so a masonry column
     // never jumps while the thumbnail loads and no letterboxing remains.
-    const artworkRatio = Number(req['width']) > 0 && Number(req['height']) > 0
-      ? `${Number(req['width'])} / ${Number(req['height'])}` : undefined
+    const width = Number(asset?.width ?? req.width), height = Number(asset?.height ?? req.height)
+    const artworkRatio = width > 0 && height > 0 ? `${width} / ${height}` : undefined
     const isV45 = String(req['model'] ?? '').includes('4-5') || String(req['model'] ?? '').includes('4.5')
     return h('div', { className: 'cell', key: id, role: 'group', tabIndex: 0, 'aria-label': `查看作品：${prompt || id}`.slice(0, 120), onKeyDown: keyboardActivate(() => openPreview(job)), onClick: () => openPreview(job) },
       h('label', { className: 'nai-gallery-selection', onClick: (event: Rec) => event.stopPropagation() }, h('input', {
         type: 'checkbox', 'aria-label': `选择作品 ${id}`, checked: selected.has(id), disabled: actionBusy,
-        onChange: (event: Rec) => setSelected((current) => { const next = new Set(current); event.target.checked ? next.add(id) : next.delete(id); return next }),
+        onChange: (event: Rec) => setSelected((current) => { const next = new Map(current); event.target.checked ? next.set(id, job) : next.delete(id); return next }),
       })),
       h('div', { className: 'flags' },
         job['favorite'] ? h('span', { title: '已收藏', style: { color: 'var(--nai-warn)' } }, h(Icon, { name: 'star', size: 12 })) : null,
@@ -240,20 +279,26 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
             onClick: (event: Rec) => { event.stopPropagation(); openPreview(job) },
           }, h(Icon, { name: 'expand', size: 15 })))),
       h('div', { className: 'content' },
+        job.comparison ? h('div', { className: 'nai-variant-label' }, h(Icon, { name: 'columns', size: 13 }),
+          `第 ${job.comparison.index + 1} 组 · ${describeVariant(job.comparison.parameters)}`) : null,
         h('div', { className: 'nai-card-prompt', title: prompt }, prompt || id.slice(0, 18)),
         h('div', { className: 'nai-card-meta' },
           h('span', { className: 'nai-card-op' }, operationLabel(job['operation'])),
           h('span', null, relativeTimeLabel(job['created_at'])),
           h('span', { className: 'nai-card-spacer' }),
-          h('span', { className: 'nai-pill nai-model-pill' }, isV45 ? 'V4.5' : 'V5'),
+          isV45 || String(req.model ?? '').startsWith('nai-diffusion-5-')
+            ? h('span', { className: 'nai-pill nai-model-pill' }, isV45 ? 'V4.5' : 'V5') : null,
           job['actual_anlas'] != null ? h('span', { className: 'nai-card-anlas' }, `${job['actual_anlas']}A`) : null)),
     )
   }
 
-  return Card({ title: '画廊与任务' },
+  return Card({},
+    h('div', { className: 'nai-gallery-heading' },
+      h('h2', { className: 'nai-section-title' }, '画廊与任务', h('span', null, total)),
+      h('span', null, '勾选两张作品，对比画面与配方')),
     h('div', { className: 'nai-toolbar' },
       h('div', { className: 'nai-search' }, h(Icon, { name: 'search' }), h('input', {
-        'aria-label': '搜索作品', placeholder: '搜索提示词 / 任务 ID…', value: queryInput,
+        'aria-label': '搜索作品', placeholder: '提示词 / 任务或批次 ID…', value: queryInput,
         onChange: (e: Rec) => { setQueryInput((e.target as HTMLInputElement).value) },
       })),
       Select({
@@ -266,9 +311,10 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
       }),
       h(Toggle, { checked: favorite, onChange: (v: boolean) => { setFavorite(v); setOffset(0) }, label: '收藏' }),
       h(Toggle, { checked: archived, onChange: (v: boolean) => { setArchived(v); setOffset(0) }, label: '归档' }),
-      items.length ? Button({ small: true, kind: 'ghost', disabled: actionBusy, onClick: () => setSelected(new Set(items.map((item) => String(item['id'])))) }, '选择本页') : null,
+      Button({ small: true, icon: 'sliders', 'aria-expanded': filtersOpen, onClick: () => setFiltersOpen(!filtersOpen) }, filterCount ? `筛选 · ${filterCount}` : '筛选'),
+      items.length ? Button({ small: true, kind: 'ghost', disabled: actionBusy, onClick: () => setSelected(new Map(items.map((item) => [String(item['id']), item]))) }, '选择本页') : null,
     ),
-    h('div', { className: 'nai-toolbar nai-gallery-filters', 'aria-label': '画廊筛选' },
+    h('div', { className: 'nai-toolbar nai-gallery-filters', hidden: !filtersOpen, 'aria-label': '画廊筛选' },
       Field({ label: '模型' }, Select({ value: model, onChange: (v: string) => { setModel(v); setOffset(0) }, options: [
         { value: '', label: '全部模型' },
         ...['nai-diffusion-5-full', 'nai-diffusion-5-curated', 'nai-diffusion-4-5-full', 'nai-diffusion-4-5-curated'].map((v) => ({ value: v, label: v.replace('nai-diffusion-', '').replaceAll('-', ' ') })),
@@ -281,25 +327,28 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
         { value: '', label: '全部画师' },
         ...filterLibraries.filter((entry) => entry['kind'] === 'artist').map((entry) => ({ value: String(entry['id']), label: String(entry['name']) })),
       ] })),
-      Field({ label: '计划' }, Select({ value: scheduleId, ariaLabel: '计划', onFocus: loadFilterOptions, onChange: (v: string) => { setScheduleId(v); setOffset(0) }, options: [
-        { value: '', label: '全部计划' }, ...filterSchedules.map((entry) => ({ value: String(entry['id']), label: String(entry['name']) })),
+      Field({ label: '旧计划' }, Select({ value: scheduleId, ariaLabel: '旧计划', onFocus: loadFilterOptions, onChange: (v: string) => { setScheduleId(v); setOffset(0) }, options: [
+        { value: '', label: '全部作品' }, ...filterSchedules.map((entry) => ({ value: String(entry['id']), label: String(entry['name']) })),
       ] })),
       Field({ label: '从' }, h('input', { type: 'date', value: after, max: before || undefined, onChange: (e: Rec) => { setAfter((e.target as HTMLInputElement).value); setOffset(0) } })),
       Field({ label: '至' }, h('input', { type: 'date', value: before, min: after || undefined, onChange: (e: Rec) => { setBefore((e.target as HTMLInputElement).value); setOffset(0) } })),
-      Button({ small: true, kind: 'ghost', disabled: !(model || characterId || artistId || scheduleId || after || before || query || favorite || archived || status), title: '清除筛选', onClick: () => {
-        setModel(''); setCharacterId(''); setArtistId(''); setScheduleId(''); setAfter(''); setBefore(''); setQuery(''); setQueryInput(''); setFavorite(false); setArchived(false); setStatus(''); setOffset(0)
-      } }, '清除筛选'),
+      Button({ small: true, kind: 'ghost', disabled: !(filterCount || queryInput || favorite || archived || status), title: '清除筛选', onClick: () => resetFilters() }, '清除筛选'),
     ),
     characterId || artistId ? h('div', { className: 'nai-gallery-hint' },
       h(Icon, { name: 'library', size: 13 }),
       '按资料提示词标签匹配作品：角色取主提示词第一个 tag，画师取主提示词，忽略大小写。') : null,
     selected.size ? h('div', { className: 'nai-selection-bar', role: 'status' },
       h('strong', null, `已选择 ${selected.size} 项`),
-      Button({ small: true, icon: 'star', disabled: actionBusy, onClick: () => void curate([...selected], { favorite: true }) }, '收藏所选'),
-      Button({ small: true, icon: 'files', disabled: actionBusy, onClick: () => void curate([...selected], { archived: !archived }) }, archived ? '取消归档所选' : '归档所选'),
+      selected.size === 2 ? Button({ small: true, kind: 'primary', icon: 'columns', disabled: actionBusy || !canCompare,
+        onClick: () => { setDraftError(null); setPair([artwork(candidates[0]!), artwork(candidates[1]!)]) } },
+      canCompare ? '对比作品' : '需要两张有图的作品') : null,
+      Button({ small: true, icon: 'star', disabled: actionBusy, onClick: () => void curate([...selected.keys()], { favorite: true }) }, '收藏所选'),
+      Button({ small: true, icon: 'files', disabled: actionBusy, onClick: () => void curate([...selected.keys()], { archived: !archived }) }, archived ? '取消归档所选' : '归档所选'),
       Button({ small: true, icon: 'download', disabled: actionBusy, onClick: () => void exportSelected() }, '导出所选'),
       Button({ small: true, icon: 'shield', disabled: actionBusy, onClick: () => setCleanExportOpen(true) }, '脱敏导出'),
-      Button({ small: true, icon: 'close', iconOnly: true, kind: 'ghost', title: '取消选择', disabled: actionBusy, onClick: () => setSelected(new Set()) })) : null,
+      Button({ small: true, icon: 'close', iconOnly: true, kind: 'ghost', title: '取消选择', disabled: actionBusy, onClick: () => setSelected(new Map()) })) : null,
+    pair ? h(Modal, { title: '对比作品', wide: true, footer: null, onClose: () => { if (!mutating.current) setPair(null) } },
+      ErrorBox({ error: draftError }), h(Comparison, { pair, busy: actionBusy, action: '新建草稿', onUse: useRecipe })) : null,
     cleanExportOpen ? h(Modal, {
       title: `安全脱敏导出 (${selected.size} 项作品)`,
       onClose: () => setCleanExportOpen(false),
@@ -351,6 +400,8 @@ export function GalleryPanel({ state }: { state: WorkbenchState }): Rec {
       Button({ small: true, disabled: offset + limit >= total, onClick: () => setOffset(offset + limit) }, '下一页'),
     ) : null,
     preview ? h(JobPreview, { job: preview, draft: state.draft!,
+      endpointName: (state.settings?.nai_endpoints as Rec[] | undefined)?.find((item) => item.id === preview.result?.endpoint_id)?.name,
+      showBatch: () => { closePreview(); resetFilters(String(preview.batch_id)) },
       openInspector: (asset: Rec) => { const src = asset['id'] ? assetUrl(String(asset['id'])) : fileUrl(String(asset['path'] ?? '')); const index = inspectionImages.findIndex((image) => image.src === src); if (index >= 0) setInspection({ images: inspectionImages, index }) },
       externalError: error, onClose: closePreview, onCurate: curate, reload: load, fail: (e: unknown) => setError((e as Error).message), go: state.go, refresh: state.refresh }) : null,
     inspection ? h(ImageInspector, { images: inspection.images, index: inspection.index, onIndex: (index: number) => setInspection((current) => current ? { ...current, index } : null), onClose: () => setInspection(null) }) : null,
@@ -367,62 +418,9 @@ function statusLabel(status: string): string {
   return ({ queued: '排队', running: '执行中', completed: '完成', failed: '失败', cancelled: '已取消' } as Rec)[status] ?? status
 }
 
-/** Human labels for request fields shown in the parameter panel. */
-const PARAM_LABELS: Rec = {
-  model: '模型', prompt: '提示词', negative_prompt: '负面提示词', width: '宽度', height: '高度',
-  steps: '步数', scale: '引导（Scale）', seed: '种子', sampler: '采样器', noise_schedule: '噪声计划',
-  cfg_rescale: 'CFG Rescale', quality_preset: '质量预设', negative_preset: '负面预设',
-  variety_boost: '多样性增强', transparent_background: '透明背景', strength: '重绘强度', noise: '噪声',
-  defry: '去噪强度（defry）', information_extracted: '信息提取量', tool: '导演工具', emotion: '目标表情',
-  mask_mode: '遮罩通道', image_path: '源图路径', mask_path: '遮罩路径',
-  normalize_vibe_strengths: '归一化 Vibe 强度', append_enhance_tags: '追加增强 tag', color_correct: '色彩校正',
-  mode: '模式', characters: '角色槽', vibes: 'Vibe 参考', precise_references: 'Precise 参考图',
-  extra_noise_seed: '额外噪声种子', params_version: '参数版本', req_params: '请求参数',
-}
-
-/** Full parameter inspector for a finished job: scalars in a kv grid, objects as JSON. */
-function ParamsView({ request }: { request: Rec }): Rec {
-  const isEmptyContainer = (v: unknown): boolean =>
-    v instanceof Object && (Array.isArray(v) ? v.length === 0 : Object.keys(v as Rec).length === 0)
-  const present = (value: unknown): boolean => value != null && value !== '' && !isEmptyContainer(value)
-  const entries: Array<[string, unknown]> = []
-  for (const k of Object.keys(PARAM_LABELS)) if (k in request && present(request[k])) entries.push([k, request[k]])
-  for (const k of Object.keys(request).sort()) if (!['max_anlas', 'max_total_anlas'].includes(k) && !PARAM_LABELS[k] && present(request[k])) entries.push([k, request[k]])
-  if (!entries.length) return h('div', { className: 'nai-empty' }, '这条记录没有可展示的参数')
-  const simple = entries.filter(([, v]) => !(v instanceof Object))
-  const complex = entries.filter(([, v]) => v instanceof Object)
-  return h('div', { className: 'nai-params' },
-    simple.length ? h('div', { className: 'nai-kv' }, simple.map(([k, v]) => [
-      h('span', { key: k + '#k', className: 'k' }, PARAM_LABELS[k] ?? k),
-      h('span', { key: k + '#v', style: { wordBreak: 'break-all' } },
-        typeof v === 'boolean' ? (v ? '开' : '关') : String(v)),
-    ])) : null,
-    complex.map(([k, v]) => {
-      if (k === 'characters' && Array.isArray(v)) {
-        return h('div', { key: k, style: { marginTop: 8 } },
-          h('div', { style: { fontSize: 11, color: 'var(--nai-faint)', marginBottom: 4 } }, `角色槽（${v.length} 个）`),
-          v.map((c: Rec, i: number) => h('div', {
-            key: i,
-            style: { background: 'var(--nai-bg)', border: '1px solid var(--nai-border)', borderRadius: 6, padding: '6px 8px', marginTop: 4 },
-          },
-            h('div', { style: { fontWeight: 'bold', fontSize: 11, marginBottom: 2, display: 'flex', alignItems: 'center', gap: 4 } },
-              h(Icon, { name: 'users', size: 12 }),
-              `角色 ${i + 1}${c['x'] != null || c['y'] != null ? ` (X: ${Math.round(Number(c['x'] ?? 0.5) * 100)}%, Y: ${Math.round(Number(c['y'] ?? 0.5) * 100)}%)` : ''}`),
-            h('div', { style: { fontSize: 11, wordBreak: 'break-word', color: 'var(--nai-dim)' } }, String(c['prompt'] ?? '')),
-            c['negative_prompt'] ? h('div', { style: { fontSize: 11, color: 'var(--nai-danger)', marginTop: 2, wordBreak: 'break-word' } }, '负面: ' + String(c['negative_prompt'])) : null,
-          )),
-        )
-      }
-      return h('div', { key: k, style: { marginTop: 8 } },
-        h('div', { style: { fontSize: 11, color: 'var(--nai-faint)', marginBottom: 2 } },
-          `${PARAM_LABELS[k] ?? k}（${Array.isArray(v) ? v.length : Object.keys(v as Rec).length} 项）`),
-        h('pre', { className: 'nai-param-json' }, JSON.stringify(v, null, 2)),
-      )
-    }),
-  )
-}
-
-function JobPreview({ job, draft, onClose, onCurate, reload, fail, go, refresh, externalError, openInspector }: {
+function JobPreview({ job, draft, onClose, onCurate, reload, fail, go, refresh, externalError, openInspector, showBatch, endpointName }: {
+  endpointName?: string
+  showBatch: () => void
   externalError?: string | null
   openInspector: (asset: Rec) => void
   draft: Rec
@@ -481,7 +479,7 @@ function JobPreview({ job, draft, onClose, onCurate, reload, fail, go, refresh, 
   }
 
   const reuseNewDraft = async (): Promise<void> => {
-    await api('/drafts', 'POST', { draft: { name: '复用 ' + id.slice(0, 10), operation: String(job['operation'] ?? 'generate'), request, library_refs: structuredClone(job['library_refs'] ?? []) } })
+    await api('/drafts', 'POST', { draft: recipeDraft(job) })
     await refresh()
     onClose()
     go('create')
@@ -669,6 +667,8 @@ function JobPreview({ job, draft, onClose, onCurate, reload, fail, go, refresh, 
         ),
       ),
       h('div', { className: 'nai-preview-details', style: { width: 300, flex: 'none' } },
+        job.result?.submission_outcome_unknown
+          ? h('p', { className: 'nai-warn', role: 'alert' }, '请求已发出，结果未确认。请先核对回执和额度，再决定是否重新提交。') : null,
         h('div', { className: 'nai-kv' },
           h('span', { className: 'k' }, '状态'), h('span', null, statusLabel(String(job['status']))),
           h('span', { className: 'k' }, '操作'), h('span', null, operationLabel(job['operation'])),
@@ -683,7 +683,8 @@ function JobPreview({ job, draft, onClose, onCurate, reload, fail, go, refresh, 
             String(request['seed'] ?? '-'),
             request['seed'] != null ? h(Icon, { name: copied === 'seed' ? 'check' : 'copy', size: 12 }) : null
           ),
-          h('span', { className: 'k' }, '尺寸'), h('span', null, `${request['width'] ?? '?'}×${request['height'] ?? '?'}`),
+          h('span', { className: 'k' }, '尺寸'), h('span', null, `${firstImage?.width ?? request.width ?? '?'}×${firstImage?.height ?? request.height ?? '?'}`),
+          job.result?.endpoint_id ? [h('span', { className: 'k' }, '执行接口'), h('span', { title: job.result.endpoint_id }, endpointName ?? job.result.endpoint_id)] : null,
           h('span', { className: 'k' }, '消耗'), h('span', null, job['actual_anlas'] == null ? '未确认' : `${job['actual_anlas']} Anlas`),
           job['result']?.['record_path'] ? h('span', { className: 'k' }, '原始记录') : null,
           job['result']?.['record_path'] ? h('span', { style: { overflowWrap: 'anywhere' } }, String(job['result']['record_path'])) : null,
@@ -698,6 +699,7 @@ function JobPreview({ job, draft, onClose, onCurate, reload, fail, go, refresh, 
             title: '展开这条作品生成时的全部参数（含角色、参考图等）',
             onClick: () => setParamsOpen(!paramsOpen),
           }, paramsOpen ? '收起参数' : '查看参数'),
+          job.batch_id && job.comparison ? Button({ small: true, icon: 'columns', onClick: showBatch }, '查看同批作品') : null,
           characters.length ? Button({
             small: true, icon: copied === 'full_prompt' ? 'check' : 'copy', onClick: () => { void copyFullPrompt() },
             title: '复制画面总提示词与各个独立角色的提示词',
@@ -803,7 +805,7 @@ function JobPreview({ job, draft, onClose, onCurate, reload, fail, go, refresh, 
           style: { marginTop: 10, padding: '8px 10px', borderRadius: 6, background: 'color-mix(in srgb, var(--nai-danger) 10%, transparent)', color: 'var(--nai-danger)', fontSize: 12, wordBreak: 'break-word' }
         }, '错误：' + String(job['error'])) : null,
         h('div', { style: { marginTop: 8, fontSize: 11, color: 'var(--nai-faint)', wordBreak: 'break-all' } },
-          '输出：', String(job['image_path'] ?? '-')),
+          '输出：', String(job.result?.artifact_paths?.[0] ?? job.result?.image_path ?? job.image_path ?? firstImage?.path ?? '-')),
       ),
     ),
   )

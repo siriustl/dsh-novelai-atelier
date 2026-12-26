@@ -3,6 +3,7 @@ import type { WorkbenchState } from '../shell.tsx'
 import { R, h, Button, Card, Field, Modal, ErrorBox, OkBox, Empty, Select, Toggle, Num, keyboardActivate } from '../ui.tsx'
 import { api, type Rec } from '../api.ts'
 import { Icon } from '../icons.tsx'
+import { SIZE_PRESETS } from '../format.ts'
 
 const EMPTY_NEW_TASK = (): Rec => ({
   title: '每日定时生图',
@@ -18,6 +19,8 @@ const EMPTY_NEW_TASK = (): Rec => ({
   mode: 'ai',
   model: 'nai-diffusion-5-full',
   v5_tier: 'high',
+  size: '',
+  seed: null,
   count: 1,
   output_subdir: '',
   endpoint: '',
@@ -30,7 +33,7 @@ const EMPTY_NEW_TASK = (): Rec => ({
 })
 
 const WEEKDAY_LABELS: Array<[number, string]> = [
-  [1, '周一'], [2, '周二'], [3, '周三'], [4, '周四'], [5, '周五'], [6, '周六'], [0, '周日'],
+  [1, '周一'], [2, '周二'], [3, '周三'], [4, '周四'], [5, '周五'], [6, '周六'], [7, '周日'],
 ]
 
 export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
@@ -93,7 +96,7 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
     setBusy('run:' + String(task['id'])); setError(null); setOkMsg(null)
     try {
       const res = await api<Rec>(`/schedules/${encodeURIComponent(String(task['id']))}/run`, 'POST', {})
-      setOkMsg(res['pending'] ? String(res['message'] ?? '任务已在排队运行中') : `已触发「${String(task['title'])}」，DSH 将自动唤醒会话执行`)
+      setOkMsg(res['pending'] ? String(res['message'] ?? '任务已在排队运行中') : `「${String(task['title'])}」已投递到会话，请在会话或画廊核对生成结果。`)
       await load()
     } catch (e) { setError((e as Error).message) } finally { setBusy('') }
   }
@@ -115,7 +118,7 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
     try {
       const res = await api<Rec>(`/schedules/${encodeURIComponent(String(task['id']))}/history?limit=20`)
       if (version === histVersion.current) setHistory(res)
-    } catch (e) { if (version === histVersion.current) setError((e as Error).message) }
+    } catch (e) { if (version === histVersion.current) setHistory({ error: (e as Error).message }) }
   }
   const closeHistory = (): void => { histVersion.current++; setHistoryFor(null); setHistory(null) }
 
@@ -143,7 +146,7 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
       ErrorBox({ error }),
       OkBox({ text: okMsg }),
       h('p', { style: { margin: '0 0 10px', color: 'var(--nai-faint)', fontSize: 12 } },
-        '定时任务由 DSH 原生调度器托管执行，触发时直接使用 DSH 会话与当前模型调用 NAI 工具，无需单独配置 AI 构思模型；在 DSH 定时任务面板与本页双向同步。'),
+        'DSH 到点后把指令投递给会话，由模型调用 NAI 工具。投递记录只确认消息送达，出图结果请查看目标会话或画廊。'),
       h('div', { className: 'nai-row', style: { marginBottom: 10, gap: 8, flexWrap: 'wrap' } },
         Button({ kind: 'primary', disabled: !available, onClick: () => setEditing(EMPTY_NEW_TASK()) }, '＋ 新建定时生图'),
         Button({ small: true, ghost: true, icon: 'refresh', onClick: () => void load() }, '刷新'),
@@ -161,6 +164,7 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
         const id = String(task['id'])
         const active = task['status'] === 'active'
         const ended = task['status'] === 'ended'
+        const executing = task['executionActive'] === true
         const lastDelivery = task['lastDelivery'] as Rec | null | undefined
         return h('div', {
           className: 'nai-sched-card', key: id, role: 'group', tabIndex: 0,
@@ -171,18 +175,14 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
           h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
               h('strong', { style: { fontSize: 14 } }, String(task['title'])),
-              active
-                ? h('span', { className: 'nai-pill ok', style: { fontSize: 10, padding: '1px 7px' } }, '● 运行中')
-                : ended
-                  ? h('span', { className: 'nai-pill', style: { fontSize: 10, padding: '1px 7px' } }, '■ 已结束')
-                  : h('span', { className: 'nai-pill', style: { fontSize: 10, padding: '1px 7px' } }, '○ 已暂停'),
-              task['executionActive'] ? h('span', { className: 'nai-pill ok', style: { fontSize: 10, padding: '1px 7px' } }, '执行中') : null,
+              h('span', { className: active || executing ? 'nai-pill ok' : 'nai-pill' },
+                executing ? '会话执行中' : active ? '计划已启用' : ended ? '计划已结束' : '计划已暂停'),
               h('span', { className: 'nai-pill', style: { fontSize: 10, padding: '1px 7px' } }, describeTarget(task['target'] as Rec | undefined)),
               formatCountdown(task, nowSec),
             ),
             h('div', { style: { fontSize: 12, color: 'var(--nai-dim)' } },
               describeTiming(task),
-              lastDelivery?.['deliveredAt'] ? ` · 上次触发 ${new Date(String(lastDelivery['deliveredAt'])).toLocaleString('zh-CN')}` : '',
+              lastDelivery?.['deliveredAt'] ? ` · 上次投递 ${new Date(String(lastDelivery['deliveredAt'])).toLocaleString('zh-CN')}` : '',
             ),
             h('div', { style: { fontSize: 11, color: 'var(--nai-faint)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
               String(task['prompt'] ?? '').replace(/\s+/gu, ' ').slice(0, 140),
@@ -194,9 +194,9 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
                 onClick: (e: Rec) => { e.stopPropagation(); void toggle(task) },
               }, active ? '暂停' : '启用'),
               Button({
-                small: true, icon: 'play', disabled: busy !== '',
+                small: true, icon: 'play', disabled: busy !== '' || executing,
                 onClick: (e: Rec) => { e.stopPropagation(); void runNow(task) },
-                title: '立即投递一次到目标会话（不改变下次定时时间）',
+                title: executing ? '请等待当前会话执行完毕' : '另行投递一次，原定时间仍会触发，可能再次扣费',
               }, '立即执行'),
               Button({
                 small: true, kind: 'ghost', icon: 'list',
@@ -219,7 +219,7 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
     ),
     legacy.length ? Card({ title: `旧版插件定时计划（${legacy.length} 条 · 已停用内置轮询）` },
       h('p', { style: { margin: '0 0 8px', color: 'var(--nai-faint)', fontSize: 12 } },
-        '0.20 起不再使用插件内置定时器与独立 AI 构思渠道。你可以一键将旧计划迁移为 DSH 原生定时任务，或直接删除。'),
+        '旧计划已停止轮询，可以迁移到 DSH 原生定时任务或直接删除。'),
       h('div', { className: 'nai-list' }, legacy.map((plan) => h('div', { className: 'item', key: String(plan['id']) },
         h('div', { className: 'grow' },
           h('strong', null, String(plan['name'] ?? '未命名计划')),
@@ -239,7 +239,7 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
     historyFor ? h(Modal, {
       title: `投递记录 · ${String(historyFor['title'])}`, onClose: closeHistory, wide: true,
       footer: Button({ onClick: closeHistory }, '关闭'),
-    }, history === null
+    }, history?.['error'] ? ErrorBox({ error: String(history['error']) }) : history === null
       ? Empty({ text: '正在加载投递记录…' })
       : ((history['records'] ?? []) as Rec[]).length === 0
         ? Empty({ text: '暂无投递记录' })
@@ -249,7 +249,7 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
               h('div', null,
                 new Date(String(rec['deliveredAt'] ?? rec['scheduledAt'])).toLocaleString('zh-CN'),
                 ' ',
-                h('span', { className: 'nai-tag' }, rec['trigger'] === 'manual' ? '手动触发' : '定时触发'),
+                h('span', { className: 'nai-tag' }, rec['trigger'] === 'manual' ? '手动触发' : '已投递'),
               ),
               h('div', { className: 'sub' }, `目标会话：${String(rec['targetSessionId'] ?? '-')}`),
             ),
@@ -259,18 +259,19 @@ export function SchedulesPanel({ state }: { state: WorkbenchState }): Rec {
   )
 }
 
-function taskToEditDraft(task: Rec): Rec {
+export function taskToEditDraft(task: Rec): Rec {
   const kind = String(task['kind'] ?? 'daily')
   return {
     id: task['id'],
     expected_updated_at: task['updatedAt'],
     title: String(task['title'] ?? ''),
     active: task['status'] === 'active',
-    kind: kind === 'every' ? 'interval' : kind === 'at' ? 'once' : kind,
+    ended: task['status'] === 'ended',
+    kind: kind === 'every' ? 'interval' : kind === 'at' || kind === 'after' ? 'once' : kind,
     time: String(task['time'] ?? '09:00'),
-    weekdays: Array.isArray(task['weekdays']) ? task['weekdays'] : [1, 3, 5],
-    interval_minutes: task['everySeconds'] ? Math.max(1, Math.round(Number(task['everySeconds']) / 60)) : 60,
-    at: kind === 'at' ? String(task['scheduledAt'] ?? '') : '',
+    weekdays: Array.isArray(task['weekdays']) ? task['weekdays'].map(day => day === 0 ? 7 : day) : [1, 3, 5],
+    interval_minutes: task['everySeconds'] ? Number(task['everySeconds']) / 60 : 60,
+    at: kind === 'at' || kind === 'after' ? String(task['scheduledAt'] ?? '') : '',
     rrule: String(task['rrule'] ?? ''),
     expression: String(task['expression'] ?? ''),
     timezone: String(task['timeZone'] ?? 'Asia/Shanghai'),
@@ -279,6 +280,36 @@ function taskToEditDraft(task: Rec): Rec {
     dsh_prompt: String(task['prompt'] ?? ''),
     library_refs: [],
   }
+}
+
+function timingFields(value: Rec): Rec {
+  const kind = value['kind']
+  const timezone = String(value['timezone'] ?? '').trim() || 'Asia/Shanghai'
+  switch (kind) {
+    case 'daily': return { kind, timezone, time: value['time'] }
+    case 'weekly': return { kind, timezone, time: value['time'], weekdays: value['weekdays'] }
+    case 'interval': return { kind, interval_minutes: Number(value['interval_minutes']) }
+    case 'once': return { kind, timezone, at: value['at'] }
+    case 'rrule': return { kind, rrule: value['rrule'] }
+    case 'cron': return { kind, timezone, expression: value['expression'] }
+    default: throw new Error('请选择调度节奏')
+  }
+}
+
+// DSH 将 active:true 视为重新启用。只改标题时重发它会重置间隔任务的触发时间。
+export function scheduleChanges(initial: Rec, value: Rec): Rec {
+  const result: Rec = {}
+  if (value['title'] !== initial['title']) result['title'] = String(value['title'] ?? '').trim()
+  if (value['active'] !== initial['active']) result['active'] = Boolean(value['active'])
+  if (value['target'] !== initial['target']) result['target'] = value['target']
+  const timing = timingFields(value)
+  if (JSON.stringify(timing) !== JSON.stringify(timingFields(initial))) {
+    Object.assign(result, timing)
+    // DSH 修改已结束计划的时间时默认重新启用，保留编辑器中未勾选的状态。
+    if (initial['ended'] && !value['active']) result['active'] = false
+  }
+  if (value['mode'] === 'custom' && value['dsh_prompt'] !== initial['dsh_prompt']) result['dsh_prompt'] = value['dsh_prompt']
+  return result
 }
 
 function describeTarget(target: Rec | undefined): string {
@@ -292,8 +323,14 @@ function describeTarget(target: Rec | undefined): string {
 function describeTiming(task: Rec): string {
   const kind = String(task['kind'] ?? '')
   if (kind === 'daily') return `每天 ${String(task['time'] ?? '')}（${String(task['timeZone'] ?? 'Asia/Shanghai')}）`
-  if (kind === 'weekly') return `每周 ${String(task['time'] ?? '')}（${String(task['timeZone'] ?? 'Asia/Shanghai')}）`
-  if (kind === 'every') return `每 ${Math.max(1, Math.round(Number(task['everySeconds'] ?? 3600) / 60))} 分钟`
+  if (kind === 'weekly') {
+    const days = WEEKDAY_LABELS.filter(([n]) => task['weekdays']?.includes(n)).map(([, label]) => label)
+    return `${days.join('、')} ${String(task['time'] ?? '')}（${String(task['timeZone'] ?? 'Asia/Shanghai')}）`
+  }
+  if (kind === 'every') {
+    const seconds = Number(task['everySeconds'])
+    return seconds % 60 ? `每 ${seconds} 秒` : `每 ${seconds / 60} 分钟`
+  }
   if (kind === 'at' || kind === 'after') return `单次 ${task['scheduledAt'] ? new Date(String(task['scheduledAt'])).toLocaleString('zh-CN') : ''}`
   if (kind === 'cron') return `Cron: ${String(task['expression'] ?? '')}`
   if (kind === 'rrule') return `RRULE · 下次 ${task['scheduledAt'] ? new Date(String(task['scheduledAt'])).toLocaleString('zh-CN') : ''}`
@@ -324,6 +361,7 @@ function ScheduleEditorModal({ initial, endpoints, onClose, onSaved, guardNaviga
   const [value, setValue] = r.useState<Rec>(structuredClone(initial))
   const [error, setError] = r.useState<string | null>(null)
   const [saving, setSaving] = r.useState(false)
+  const [alreadyCreated, setAlreadyCreated] = r.useState(false)
   const [libOpen, setLibOpen] = r.useState(false)
   const [libRows, setLibRows] = r.useState<Rec[]>([])
   const [libKind, setLibKind] = r.useState('')
@@ -333,13 +371,14 @@ function ScheduleEditorModal({ initial, endpoints, onClose, onSaved, guardNaviga
   const savingRef = r.useRef(false)
   const isEdit = Boolean(value['id'])
 
-  const canLeave = (): boolean => !savingRef.current && !saving && (JSON.stringify(latest.current) === baseline.current || confirm('定时任务编辑尚未保存，放弃修改？'))
+  const canLeave = (): boolean => !savingRef.current && !saving && (alreadyCreated || JSON.stringify(latest.current) === baseline.current || confirm('定时任务编辑尚未保存，放弃修改？'))
   const close = (): void => { if (canLeave()) onClose() }
-  r.useEffect(() => guardNavigation?.(async () => canLeave()), [guardNavigation])
+  r.useEffect(() => guardNavigation?.(async () => canLeave()), [guardNavigation, alreadyCreated])
   r.useEffect(() => { void api<Rec[]>('/library').then(setLibRows).catch(() => {}) }, [])
 
   const set = (patch: Rec): void => { if (!savingRef.current && !saving) setValue((prev) => ({ ...prev, ...patch })) }
   const selectedRefs = (value['library_refs'] ?? []) as string[]
+  const medium = value['model'] === 'nai-diffusion-5-full' && value['v5_tier'] === 'medium'
 
   const toggleWeekday = (day: number): void => {
     const cur = new Set<number>(Array.isArray(value['weekdays']) ? (value['weekdays'] as number[]) : [])
@@ -349,57 +388,51 @@ function ScheduleEditorModal({ initial, endpoints, onClose, onSaved, guardNaviga
   }
 
   const save = async (): Promise<void> => {
-    if (savingRef.current || saving) return
+    if (savingRef.current || saving || alreadyCreated) return
     savingRef.current = true
     setSaving(true); setError(null)
     try {
-      const payload: Rec = {
+      const payload: Rec = isEdit ? scheduleChanges(initial, value) : {
         title: String(value['title'] ?? '').trim(),
         active: Boolean(value['active']),
-        kind: value['kind'],
-        timezone: String(value['timezone'] ?? 'Asia/Shanghai').trim() || 'Asia/Shanghai',
-      }
-      if (value['kind'] === 'daily') payload['time'] = value['time']
-      else if (value['kind'] === 'weekly') { payload['time'] = value['time']; payload['weekdays'] = value['weekdays'] }
-      else if (value['kind'] === 'interval') payload['interval_minutes'] = Number(value['interval_minutes'] ?? 60)
-      else if (value['kind'] === 'once') payload['at'] = value['at']
-      else if (value['kind'] === 'rrule') payload['rrule'] = value['rrule']
-      else if (value['kind'] === 'cron') payload['expression'] = value['expression']
-
-      if (!isEdit || (value['target'] === 'new_once' || value['target'] === 'new')) {
-        if (!isEdit || value['target'] !== initial['target']) payload['target'] = value['target']
+        target: value['target'],
+        ...timingFields(value),
       }
 
       if (value['mode'] === 'custom') {
-        payload['dsh_prompt'] = String(value['dsh_prompt'] ?? '')
+        if (!isEdit) payload['dsh_prompt'] = String(value['dsh_prompt'] ?? '')
       } else {
         payload['mode'] = value['mode']
         payload['model'] = value['model']
         if (value['model'] === 'nai-diffusion-5-full') payload['v5_tier'] = value['v5_tier']
         payload['count'] = Number(value['count'] ?? 1)
+        const size = SIZE_PRESETS.find(([, w, h]) => value['size'] === `${w}x${h}`)
+        if (size) Object.assign(payload, { width: size[1], height: size[2] })
+        if (value['seed'] != null) payload['seed'] = value['seed']
         if (String(value['output_subdir'] ?? '').trim()) payload['output_subdir'] = String(value['output_subdir']).trim()
         if (String(value['endpoint'] ?? '').trim()) payload['endpoint'] = String(value['endpoint']).trim()
         if (selectedRefs.length) payload['library_refs'] = selectedRefs
+        payload['fixed_prompt'] = value['fixed_prompt']
+        if (!medium) payload['fixed_negative_prompt'] = value['fixed_negative_prompt']
         if (value['mode'] === 'ai') {
           payload['instruction'] = value['instruction']
           payload['randomize'] = value['randomize']
-          payload['fixed_prompt'] = value['fixed_prompt']
-          payload['fixed_negative_prompt'] = value['fixed_negative_prompt']
-        } else {
-          payload['fixed_prompt'] = value['fixed_prompt']
-          payload['fixed_negative_prompt'] = value['fixed_negative_prompt']
         }
       }
 
       if (isEdit) {
+        if (!Object.keys(payload).length) { onClose(); return }
         if (value['expected_updated_at']) payload['expected_updated_at'] = value['expected_updated_at']
         await api(`/schedules/${encodeURIComponent(String(value['id']))}`, 'PUT', payload)
-        onSaved(`已更新定时任务「${String(payload['title'])}」`)
+        onSaved(`已更新定时任务「${String(value['title'])}」`)
       } else {
         await api('/schedules', 'POST', payload)
         onSaved(`已创建 DSH 定时任务「${String(payload['title'])}」`)
       }
-    } catch (e) { setError((e as Error).message) } finally { savingRef.current = false; setSaving(false) }
+    } catch (e) {
+      if ((e as { code?: string }).code === 'SCHEDULE_PAUSE_FAILED') setAlreadyCreated(true)
+      setError((e as Error).message)
+    } finally { savingRef.current = false; setSaving(false) }
   }
 
   return h(Modal, {
@@ -407,11 +440,11 @@ function ScheduleEditorModal({ initial, endpoints, onClose, onSaved, guardNaviga
     onClose: close, wide: true,
     footer: h('div', { className: 'modal-actions' },
       ErrorBox({ error }),
-      Button({ onClick: close, disabled: saving }, '取消'),
-      Button({ kind: 'primary', onClick: () => void save(), disabled: saving }, saving ? '保存中…' : '保存'),
+      Button({ onClick: close, disabled: saving }, alreadyCreated ? '关闭' : '取消'),
+      !alreadyCreated && Button({ kind: 'primary', onClick: () => void save(), disabled: saving }, saving ? '保存中…' : '保存'),
     ),
   },
-    h('fieldset', { disabled: saving, style: { border: 0, padding: 0, margin: 0, minWidth: 0 } },
+    h('fieldset', { disabled: saving || alreadyCreated, style: { border: 0, padding: 0, margin: 0, minWidth: 0 } },
       h('div', { className: 'nai-row', style: { flexWrap: 'wrap', gap: 8 } },
         Field({ label: '任务名称' }, h('input', { value: String(value['title'] ?? ''), maxLength: 120, onChange: (e: Rec) => set({ title: (e.target as HTMLInputElement).value }) })),
         Field({ label: '指令方式' }, Select({
@@ -445,7 +478,7 @@ function ScheduleEditorModal({ initial, endpoints, onClose, onSaved, guardNaviga
             { value: 'interval', label: '固定间隔' },
             { value: 'once', label: '单次' },
             { value: 'rrule', label: 'RFC 5545 RRULE' },
-            ...(value['kind'] === 'cron' ? [{ value: 'cron', label: 'Cron 表达式' }] : []),
+            { value: 'cron', label: 'Cron 表达式' },
           ],
         })),
         value['kind'] === 'daily' || value['kind'] === 'weekly'
@@ -498,14 +531,21 @@ function ScheduleEditorModal({ initial, endpoints, onClose, onSaved, guardNaviga
               onChange: (v: string) => set({ v5_tier: v }),
               options: [{ value: 'high', label: 'High' }, { value: 'medium', label: 'Medium（省 42% 额度）' }],
             })) : null,
+            Field({ label: '尺寸' }, Select({
+              value: String(value['size'] ?? ''), onChange: (size: string) => set({ size }),
+              options: [{ value: '', label: '不指定尺寸' }, ...SIZE_PRESETS.map(([label, w, h]) => ({ value: `${w}x${h}`, label }))],
+            })),
+            Field({ label: '种子' }, Num({ value: value['seed'] ?? null, onChange: seed => set({ seed }), min: 0, max: 4294967295, placeholder: '随机' })),
             Field({ label: '每次张数' }, Num({ value: value['count'] ?? 1, onChange: (v) => set({ count: v ?? 1 }), min: 1, max: 20, style: { width: 70 } })),
             Field({ label: '分类子目录' }, h('input', { value: String(value['output_subdir'] ?? ''), placeholder: '留空不分类', onChange: (e: Rec) => set({ output_subdir: (e.target as HTMLInputElement).value }) })),
-            endpoints.length > 1 ? Field({ label: '指定接口（可选）' }, Select({
+            endpoints.length ? Field({ label: '指定接口（可选）' }, Select({
               value: String(value['endpoint'] ?? ''),
               onChange: (v: string) => set({ endpoint: v }),
               options: [{ value: '', label: '使用默认接口' }, ...endpoints.map((ep) => ({ value: String(ep['id']), label: String(ep['name']) }))],
             })) : null,
           ),
+          medium ? h('p', { className: 'sub' }, 'Medium 使用固定负面预设。切回 High 可编辑自定义负面词。') : null,
+          value['seed'] != null && Number(value['count']) > 1 ? h('p', { className: 'sub' }, '每张图将使用同一种子，提示词和参数相同时可能生成重复作品。') : null,
           Card({ title: '绑定资料库条目（触发时自动读取最新设定）' },
             h('div', { className: 'nai-row', style: { marginBottom: 6, gap: 6, flexWrap: 'wrap' } },
               Button({ small: true, onClick: () => { setLibKind('character'); setLibOpen(true) } }, '＋ 角色'),
@@ -536,12 +576,12 @@ function ScheduleEditorModal({ initial, endpoints, onClose, onSaved, guardNaviga
               })),
               h('div', { className: 'nai-grid', style: { gridTemplateColumns: '1fr 1fr' } },
                 Field({ label: '固定正面片段（可选）' }, h('textarea', { value: String(value['fixed_prompt'] ?? ''), style: { minHeight: 44 }, onChange: (e: Rec) => set({ fixed_prompt: (e.target as HTMLTextAreaElement).value }) })),
-                Field({ label: '固定负面片段（可选）' }, h('textarea', { value: String(value['fixed_negative_prompt'] ?? ''), style: { minHeight: 44 }, onChange: (e: Rec) => set({ fixed_negative_prompt: (e.target as HTMLTextAreaElement).value }) })),
+                !medium && Field({ label: '固定负面片段（可选）' }, h('textarea', { value: String(value['fixed_negative_prompt'] ?? ''), style: { minHeight: 44 }, onChange: (e: Rec) => set({ fixed_negative_prompt: (e.target as HTMLTextAreaElement).value }) })),
               ),
             )
             : h('div', { className: 'nai-grid' },
               Field({ label: '固定正面提示词' }, h('textarea', { value: String(value['fixed_prompt'] ?? ''), style: { minHeight: 70 }, onChange: (e: Rec) => set({ fixed_prompt: (e.target as HTMLTextAreaElement).value }) })),
-              Field({ label: '固定负面提示词（可选）' }, h('textarea', { value: String(value['fixed_negative_prompt'] ?? ''), style: { minHeight: 44 }, onChange: (e: Rec) => set({ fixed_negative_prompt: (e.target as HTMLTextAreaElement).value }) })),
+              !medium && Field({ label: '固定负面提示词（可选）' }, h('textarea', { value: String(value['fixed_negative_prompt'] ?? ''), style: { minHeight: 44 }, onChange: (e: Rec) => set({ fixed_negative_prompt: (e.target as HTMLTextAreaElement).value }) })),
             ),
         ),
       libOpen ? h(Modal, {

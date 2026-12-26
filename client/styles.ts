@@ -201,6 +201,21 @@ export const STYLES = `
 .nai-param-json { margin: 0; padding: 10px; background: var(--nai-panel-2); border: 1px solid var(--nai-border-soft); border-radius: 5px; font: 12px/1.6 var(--ds-font-family-code, monospace); color: var(--nai-dim); max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .nai-mask-canvas { cursor: crosshair; max-width: 100%; touch-action: none; }
 .nai-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.nai-image-drop { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; padding: 12px; border: 1px dashed var(--nai-border); border-radius: 10px; margin-bottom: 10px; }
+.nai-image-drop[data-over=true], .nai-image-drop:focus-within { background: var(--nai-accent-soft); border-color: var(--nai-accent); }
+.nai-image-drop small { color: var(--nai-dim); font-size: 12px; }
+.nai-image-drop img { max-width: 100%; object-fit: contain; }
+.nai-image-drop [role=alert] { color: var(--nai-danger); font-size: 12px; }
+.nai-import-result, .nai-import-note { font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.nai-import-note { margin-top: 0; color: var(--nai-dim); }
+.nai-import-result .nai-warn { margin: 10px 0; }
+.nai-import-result .nai-params { max-height: 40dvh; overflow: auto; }
+.nai-estimate { display: grid; gap: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.nai-estimate h3, .nai-estimate p { margin: 0; }
+.nai-estimate small { color: var(--nai-dim); font-size: 12px; }
+.nai-estimate summary { cursor: pointer; }
+.nai-estimate-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; border-top: 1px solid var(--nai-border-soft); padding-top: 10px; }
+.nai-estimate-row strong { flex: none; font-variant-numeric: tabular-nums; }
 .nai-btn:focus-within { outline: 2px solid var(--nai-accent); outline-offset: 3px; }
 .nai-preview-details { overflow-wrap: anywhere; min-width: 0; }
 .nai-preview-details .nai-btn { white-space: normal; text-align: left; }
@@ -212,7 +227,69 @@ export const STYLES = `
 .nai-shell-error { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--nai-border-soft); }
 .nai-shell-error > .nai-error { flex: 1; }
 .nai-warnings { grid-column: 1 / -1; }
-.nai-selection-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 0; margin-bottom: 12px; border-block: 1px solid var(--nai-border-soft); font-size: 12px; }
+.nai-selection-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 0; margin-bottom: 12px; border-block: 1px solid var(--nai-border-soft); font-size: 12px; position: sticky; top: 0; z-index: 5; background: var(--nai-bg); }
+.nai-gallery-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.nai-gallery-heading .nai-section-title { margin: 0; font-size: 15px; }
+.nai-gallery-heading span { color: var(--nai-dim); font-size: 12px; font-weight: 400; }
+.nai-gallery-filters[hidden] { display: none; }
+.nai-gallery .cell:has(.nai-gallery-selection input:checked) { border-color: var(--nai-accent); box-shadow: 0 0 0 2px var(--nai-accent-soft); }
+.nai-variant-label { color: var(--nai-accent); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.nai-variant-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.nai-variant-grid small, .nai-plan-summary { font-size: 12px; color: var(--nai-dim); overflow-wrap: anywhere; }
+.nai-variant-preview { display: grid; gap: 10px; align-content: start; padding: 16px; border-radius: 12px; background: var(--nai-panel-2); overflow-wrap: anywhere; }
+.nai-variant-preview > div { display: flex; gap: 12px; font-size: 13px; align-items: baseline; }
+.nai-variant-preview b { font-size: 11px; color: var(--nai-accent); font-variant-numeric: tabular-nums; }
+.nai-variant-preview small { border-top: 1px solid var(--nai-border); padding-top: 12px; }
+@container atelier-dialog (max-width: 540px) {
+  .nai-variant-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 两个入口共用同一套原图及配方视图，随宿主侧栏或对话框宽度排版。 */
+.nai-compare { container: compare / inline-size; --side-a: #39a2ce; --side-b: #ee8e54; }
+.nai-compare-layout { display: grid; grid-template-columns: minmax(0, 1.72fr) minmax(0, 1fr); gap: 22px; }
+.nai-compare-tools { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; min-height: 34px; margin-bottom: 12px; }
+.nai-compare-tools strong { display: inline-flex; align-items: center; gap: 8px; }
+.nai-compare-tools strong span { font-size: 12px; color: var(--nai-dim); font-variant-numeric: tabular-nums; }
+.nai-compare-modes { background: var(--nai-panel-2); border-radius: 9px; padding: 3px; }
+.nai-compare-modes button { background: transparent; border-color: transparent; color: var(--nai-dim); }
+.nai-compare-modes button[aria-pressed=true] { background: var(--nai-panel); border-color: var(--nai-border-soft); box-shadow: 0 1px 3px #0001; color: var(--nai-text); }
+.nai-compare-stage {
+  position: relative; display: flex; overflow: hidden; border-radius: 12px; isolation: isolate;
+  aspect-ratio: var(--aspect); width: min(100%, 56dvh * var(--aspect)); margin: auto; background: var(--nai-panel-2);
+}
+.nai-compare-layer { min-width: 0; flex: 1; }
+.nai-compare-layer img { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+.nai-compare-stage[data-mode=split] { width: 100%; aspect-ratio: calc(2 * var(--aspect)); max-height: 56dvh; gap: 4px; }
+.nai-compare-stage[data-mode=wipe] .nai-compare-layer { position: absolute; inset: 0; }
+.nai-compare-stage[data-mode=wipe] .nai-compare-layer:first-child { clip-path: inset(0 calc(100% - var(--cut)) 0 0); }
+.nai-compare-stage[data-mode=wipe] .nai-compare-layer:nth-child(2) { clip-path: inset(0 0 0 var(--cut)); }
+.nai-cut-line { position: absolute; inset-block: 0; left: var(--cut); width: 2px; transform: translateX(-50%); background: #fff; box-shadow: 0 0 6px #0005; }
+.nai-cut-line span { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); background: white; color: #28334b; box-shadow: 0 1px 8px #0003; }
+.nai-root .nai-compare-stage input[type=range] { appearance: none; cursor: ew-resize; touch-action: pan-y; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; }
+.nai-compare-stage input::-webkit-slider-thumb { appearance: none; width: 1px; height: 100%; }
+.nai-compare-stage input::-moz-range-thumb { width: 1px; }
+.nai-compare-stage:has(:focus-visible) { outline: 2px solid var(--nai-accent); outline-offset: 3px; }
+.nai-compare-sources { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin-top: 16px; }
+.nai-compare-source > div, .nai-recipe-value { display: flex; gap: 8px; align-items: baseline; }
+.nai-compare-source strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nai-compare-source small { display: block; font-size: 12px; margin: 5px 0 10px; color: var(--nai-dim); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.nai-compare-source .nai-btn { width: 100%; min-height: 32px; }
+.nai-compare-source, .nai-recipe-value { --tone: var(--side-a); }
+.nai-compare-source:last-child, .nai-recipe-value:last-child { --tone: var(--side-b); }
+.nai-side { display: inline-grid; flex: none; place-items: center; font-size: 11px; line-height: 20px; width: 20px; border-radius: 6px; background: color-mix(in srgb, var(--tone) 22%, transparent); color: color-mix(in srgb, var(--tone) 48%, var(--nai-text)); }
+.nai-recipe-list { border-block: 1px solid var(--nai-border-soft); max-height: calc(56dvh + 115px); overflow: auto; scrollbar-width: thin; }
+.nai-recipe-row { padding: 12px 0; font-size: 13px; line-height: 1.55; display: grid; gap: 7px; overflow-wrap: anywhere; }
+.nai-recipe-row + .nai-recipe-row { border-top: 1px solid var(--nai-border-soft); }
+.nai-recipe-key { color: var(--nai-dim); font-size: 12px; }
+.nai-recipe-value { white-space: pre-wrap; }
+.nai-recipe-row[data-changed=false] { color: var(--nai-dim); }
+.nai-recipe-value mark { background: color-mix(in srgb, var(--tone) 22%, transparent); color: inherit; border-radius: 3px; }
+@container compare (max-width: 710px) {
+  .nai-compare-layout { grid-template-columns: minmax(0, 1fr); }
+  .nai-recipe-list { max-height: none; }
+  .nai-compare-sources { gap: 8px; }
+  .nai-compare-source .nai-btn { padding-inline: 3px; gap: 3px; }
+}
 .nai-gallery-selection { position: absolute; top: 8px; left: 8px; z-index: 3; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 4px; background: rgba(24,26,29,.85); cursor: pointer; }
 .nai-gallery-selection input { margin: 0; width: 16px; height: 16px; }
 .nai-command-bar > .primary { margin-left: auto; }
@@ -224,7 +301,7 @@ export const STYLES = `
 .nai-segmented .nai-btn { min-height: 28px; border: 0; padding: 4px 8px; background: transparent; color: var(--nai-dim); }
 .nai-segmented .nai-btn[aria-pressed="true"] { background: var(--nai-panel-3); color: var(--nai-text); }
 @container atelier (min-width: 960px) {
-  .nai-workspace { grid-template-columns: minmax(0, 1fr) 300px; column-gap: 26px; }
+  .nai-workspace { grid-template-columns: minmax(0, 1fr) clamp(340px, 34cqi, 430px); column-gap: 26px; }
   .nai-workspace-header, .nai-workspace-operations, .nai-workspace-submit, .nai-workspace > .nai-save-recovery, .nai-workspace > .nai-error, .nai-workspace > .nai-okbox, .nai-workspace > .nai-warn { grid-column: 1 / -1; }
   .nai-workspace-prompt, .nai-workspace-references { grid-column: 1; }
   .nai-workspace-parameters { grid-column: 2; grid-row: span 2; border-left: 1px solid var(--nai-border-soft); border-top: 0 !important; padding-left: 22px; padding-top: 0 !important; }
@@ -236,11 +313,19 @@ export const STYLES = `
 @container atelier (max-width: 620px) {
   .nai-topbar { padding: 10px 12px; gap: 8px; }
   .nai-brand-version { display: none; }
-  .nai-nav { padding: 0 6px; }
-  .nai-nav button { padding: 10px; gap: 6px; }
+  .nai-nav { padding: 0 4px; gap: 0; }
+  .nai-nav button { padding: 7px 2px; gap: 3px; flex: 1 0 auto; flex-direction: column; font-size: 11px; line-height: 16px; }
+  .nai-nav .nai-nav-badge { position: absolute; top: 3px; right: 0; background: var(--nai-accent); color: var(--nai-panel); border-radius: 10px; }
   .nai-main { padding: 16px 12px 24px; }
-  .nai-workspace-header-actions { width: 100%; justify-content: space-between; }
-  .nai-workspace { gap: 18px; }
+  .nai-workspace-header { gap: 8px; }
+  .nai-workspace-heading { min-width: 110px; flex-basis: 124px; }
+  .nai-workspace-header h1 { font-size: 16px; }
+  .nai-workspace { gap: 14px; }
+  .nai-workspace-operations { position: relative; }
+  .nai-mode-bar > .nai-btn { position: absolute; right: 0; top: -4px; }
+  .nai-mode-group { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 5px; }
+  .nai-mode-group .nai-mode { gap: 4px; padding-inline: 1px; }
+  .nai-workspace-prompt .nai-prompt textarea { min-height: 116px; }
   .nai-grid { grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr)) !important; }
   .nai-command-bar .nai-command-context { flex-basis: 100%; }
   .nai-lib-card .actions { gap: 6px; }
@@ -251,8 +336,18 @@ export const STYLES = `
   .nai-preview-media { flex-basis: 100%; min-width: 0 !important; }
   .nai-grid { grid-template-columns: minmax(0, 1fr) !important; }
 }
+@container atelier (max-width: 440px) {
+  .nai-topbar .brand { gap: 6px; }
+  .nai-topbar .nai-brand-name { font-size: 13px; }
+  .nai-topbar .nai-brand-mark { width: 26px; height: 26px; border-radius: 8px; }
+  .nai-topbar-actions { gap: 4px; }
+  .nai-topbar-actions .nai-pill { padding: 3px 5px; gap: 4px; }
+  .nai-mode-group .nai-mode .nai-icon { display: none; }
+}
+@container atelier (max-width: 335px) {
+  .nai-mode-group .nai-mode { font-size: 11px; }
+}
 @media (max-width: 480px) {
-  .nai-topbar-actions { width: 100%; margin-left: 0; }
   .nai-modal-backdrop { padding: 8px; }
   .nai-modal-body { padding: 12px; }
   .nai-modal-header, .nai-modal-footer { padding: 10px 12px; }

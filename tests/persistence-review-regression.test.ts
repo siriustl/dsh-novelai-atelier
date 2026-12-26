@@ -1,3 +1,4 @@
+import { listenLoopback } from '../scripts/fixtures/loopback.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -95,8 +96,7 @@ describe('reviewed persistence boundaries', () => {
       void handler(req, res, '/api/nai')
       queueMicrotask(() => req.resume())
     })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const port = (server.address() as { port: number }).port
+    const port = new URL(await listenLoopback(server)).port
     try {
       const body = JSON.stringify({ id: 'main', revision: 0, name: 'stale overwrite' })
       let status = 0

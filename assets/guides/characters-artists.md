@@ -8,9 +8,9 @@ Use this page for existing named characters, character branches (including alter
 
 Danbooru character and artist tags are useful starting vocabulary for NovelAI. Use the actual spelling and disambiguating parenthesis rather than inventing an English translation from a Chinese display name. For example, the character tag is `zhongli (genshin impact)`; a local library can display 钟离 while retaining that prompt text separately. Convert dataset underscores to normal prompt spaces where appropriate. Do not translate or remove the meaningful parenthesis.
 
-The official suggestion index is not a complete list of usable names. In the local V5 checks it returned exact character matches, but did not return the tested `ask (askzy)` and `wlop` artists. Both have artist-category entries in the cached Danbooru vocabulary, and their V5 image comparisons changed visibly. Missing autocomplete is not a reason to reject a Danbooru artist or character tag. Conversely, a matching name/count does not guarantee exact design reproduction in every composition or model.
+The official suggestion index is incomplete. An absent suggestion does not rule out a character or artist tag, and a match does not guarantee exact reproduction.
 
-For a requested artist, use the explicit namespace, e.g. `artist:ask (askzy)` or `artist:wlop`. Parentheses here disambiguate the name; they are not Stable Diffusion weights. Preserve a user-supplied artist string instead of silently replacing it with a preferred recipe. Do not add artists to every prompt or guess an artist solely from an image's general appearance.
+When the user requests an artist, write the verified tag after `artist:` and keep disambiguating parentheses. Preserve the user's tag order and weights. Leave artist tags out when the user has not requested them. In the examples below, replace `ARTIST_A` and `ARTIST_B` with the requested tags; never send those placeholders.
 
 ## One named character
 
@@ -24,7 +24,7 @@ This is a compact tested starting point, not a complete costume specification. I
 
 Separate identity from the selected branch. A branch can change clothing, form, era, role or other traits. For a library entry, store stable identity tags plus named branches and their prompt sets, then compose only the selected version. A modern casual outfit should replace the default costume tags; appending a hoodie while retaining armor or a uniform makes a conflicting request. Keep prompt edits local to the requested variant. An alternate official appearance can have its own named tag; confirm the exact variant rather than guessing a parenthetical suffix.
 
-Do not require invisible identity features: eye color behind an opaque blindfold and boots in a portrait are not useful completion criteria. Exact continuity across separate generations needs image inspection; a shared name and seed are not an identity lock. V5 currently has no supported Vibe/Precise Reference workflow in this service; do not advertise those as a V5 character-consistency solution.
+Judge visible details such as the silhouette, hairstyle and accessories in the frame. A shared name and seed cannot guarantee continuity across images. When the user provides a reference, V5 and V4.5 support [Precise Reference](advanced.md) for generation and img2img. V5 also supports outfit references. Vibe Transfer is limited to V4.5 in this plugin.
 
 ## Several named characters
 
@@ -52,13 +52,13 @@ Place shared artist/style cues in the base so they apply to the illustration. Be
 For two artists, compare the no-artist scene, A alone, B alone, and A+B with the same model, seed and settings:
 
 ```text
-artist:ask (askzy), artist:wlop, 1boy, solo, black hair, short hair, green eyes, earrings, white shirt, blue coat, upper body, looking at viewer, slight smile, outdoors, garden, sunlight
+artist:ARTIST_A, artist:ARTIST_B, 1boy, solo, black hair, short hair, green eyes, earrings, white shirt, blue coat, upper body, looking at viewer, slight smile, outdoors, garden, sunlight
 ```
 
 Two unweighted names do not establish a 50:50 blend. One can dominate, and order/scene/model can matter. When needed, use NAI numerical emphasis on individual cues:
 
 ```text
-1.2::artist:ask (askzy)::, 0.6::artist:wlop::, ...
+1.2::artist:ARTIST_A::, 0.6::artist:ARTIST_B::
 ```
 
 Those numbers are attention weights, not percentages, and do not need to sum to one. This is a mild exploratory combination, not an optimal recipe. Keep delimiters closed. Avoid concatenating a numeric-ending tag directly into a closing weight delimiter; put a comma before the delimiter when needed to keep boundaries clear.

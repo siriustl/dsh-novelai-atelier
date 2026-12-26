@@ -15,6 +15,13 @@ beforeEach(() => {
 afterEach(() => { rmSync(root, { recursive: true, force: true }) })
 
 describe('credential storage', () => {
+  it('允许保存本地 SOCKS5 代理，生成接口和额度地址仍限 HTTP(S)', () => {
+    settings.save({ proxy_url: 'socks5://127.0.0.1:1080/' })
+    expect(new Settings(new Store(root), root).public().proxy_url).toBe('socks5://127.0.0.1:1080')
+    expect(() => settings.save({ proxy_url: 'socks5://localhost' })).toThrow(/端口/)
+    expect(() => settings.save({ nai_base_url: 'socks5://localhost:1080' })).toThrow(/HTTP/)
+    expect(() => settings.save({ nai_endpoints: [{ base_url: 'https://example.org', quota_kind: 'custom', quota_url: 'socks5://localhost:1080' }] })).toThrow(/HTTP/)
+  })
   it('encrypts tokens at rest and decrypts after restart', () => {
     const token = 'pst-private-token'
     const reference = settings.seal(token)

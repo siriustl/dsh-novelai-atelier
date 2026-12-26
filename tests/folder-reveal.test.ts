@@ -1,3 +1,4 @@
+import { listenLoopback } from '../scripts/fixtures/loopback.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { spawn } from 'node:child_process'
@@ -73,8 +74,7 @@ async function server(permitted: boolean) {
   const job = wb.store.recordDirectJob({ operation: 'generate', request: {} }, { assets: [asset] }, 0)
   const handle = createApiHandler({ workbench: wb, checkRequest: async () => permitted })
   const http = createServer((req, res) => { void handle(req, res, '/api/nai') }); servers.push(http)
-  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
-  const url = `http://127.0.0.1:${(http.address() as any).port}/api/nai/api/gallery/reveal`
+  const url = `${await listenLoopback(http)}/api/nai/api/gallery/reveal`
   return { asset, job, post: (body: unknown) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }
 }
 

@@ -1,3 +1,4 @@
+import { listenLoopback } from '../scripts/fixtures/loopback.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, truncateSync } from 'node:fs'
@@ -8,6 +9,7 @@ import { Workbench } from '../src/workbench/app.ts'
 import { Backup } from '../src/workbench/backup.ts'
 import { createApiHandler } from '../src/workbench/web.ts'
 import { encodePng } from '../src/core/png.ts'
+import { prepareOperation } from '../src/core/operations.ts'
 
 const roots: string[] = []
 const servers: Server[] = []
@@ -15,8 +17,7 @@ function workbench(): Workbench { const root = mkdtempSync(join(tmpdir(), 'nai-w
 async function serve(wb: Workbench, permitted = true): Promise<string> {
   const handler = createApiHandler({ workbench: wb, checkRequest: async () => permitted })
   const server = createServer((req, res) => { void handler(req, res, '/api/nai') }); servers.push(server)
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return `http://127.0.0.1:${(server.address() as any).port}/api/nai/api`
+  return `${await listenLoopback(server)}/api/nai/api`
 }
 afterEach(async () => {
   for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())) }
@@ -24,6 +25,28 @@ afterEach(async () => {
 })
 
 describe('workbench HTTP boundaries', () => {
+  it('从上传的 PNG 内存预览配方，不写入素材库或草稿，也不按文件名查找回执', async () => {
+    const wb = workbench(), base = await serve(wb)
+    const before = wb.store.getDraft()
+    const prepared = await prepareOperation({ model: 'nai-diffusion-4-5-full', prompt: 'summer train', width: 64, height: 64, seed: 0, quality_preset: 'none', negative_preset: 'none' }, 'generate')
+    const text = [
+      { keyword: 'Source', text: 'NovelAI Diffusion V4.5 4BDE2A90' },
+      { keyword: 'Comment', text: JSON.stringify({ ...prepared.payload.parameters as object, prompt: prepared.payload.input, uc: '', request_type: 'PromptGenerateRequest', skip_cfg_above_sigma: null }) },
+    ]
+    for (const withText of [true, false]) {
+      const bytes = encodePng(64, 64, new Uint8Array(64 * 64 * 4).fill(255), { text: withText ? text : [] })
+      const data = new FormData()
+      data.append('file', new Blob([bytes]), 'receipt.json')
+      const res = await fetch(base + '/recover', { method: 'POST', body: data })
+      expect(res.status).toBe(200)
+      const recovered = await res.json()
+      expect(recovered).toMatchObject({ ready_to_reuse: withText, source_kind: 'image_metadata' })
+      if (withText) expect(recovered.request).toMatchObject({ seed: 0, prompt: 'summer train' })
+    }
+    expect(wb.store.listAssets()).toEqual([])
+    expect(wb.store.getDraft()).toEqual(before)
+    expect(wb.store.listJobs()).toEqual([])
+  })
   it('rejects unauthenticated requests before reading data', async () => {
     const wb = workbench(); const bootstrap = vi.spyOn(wb, 'bootstrap')
     const base = await serve(wb, false)

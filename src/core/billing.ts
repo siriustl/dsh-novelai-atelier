@@ -1,6 +1,8 @@
 /** Informational price estimates; execution does not enforce or verify a spending cap. */
 import { checkFreeEligibility, type FreeMode, type NormalizedCredits } from './client.ts'
 import type { PreparedOperation } from './operations.ts'
+import { OFFICIAL_V5_IMAGES_PER_BAR, percentLabel } from './quota.ts'
+export { OFFICIAL_V5_IMAGES_PER_BAR }
 
 export function baseGenerationPrice(width: number, height: number, steps: number, v5: boolean, strength = 1): number {
   const area = width * height
@@ -56,9 +58,6 @@ export interface QuoteOptions {
   siteToken?: boolean
 }
 
-/** Full V5 bar at 832×1216, 23 steps, V5 Full high; see assets/guides/parameters.md. */
-export const OFFICIAL_V5_IMAGES_PER_BAR = 1730
-
 export function quoteOperation(operation: PreparedOperation, credits: NormalizedCredits, options: QuoteOptions = {}): Record<string, unknown> {
   const notes: string[] = []
   const mode = options.freeMode ?? 'official'
@@ -67,7 +66,7 @@ export function quoteOperation(operation: PreparedOperation, credits: Normalized
     const r = generationEstimate(operation, credits, mode)
     amount = r.amount
     notes.push(...r.notes)
-    if (mode !== 'official') notes.push('非官方接口：不读取服务端订阅状态，按该接口声明的免费规则估算；实际扣费由该接口结算')
+    if (mode !== 'official') notes.push('按接口声明的小图规则和已返回的 V5 用量估算，实际扣费由接口结算')
   } else if (operation.endpoint === '/ai/encode-vibe') {
     amount = 2
   } else if (operation.endpoint === '/ai/upscale') {
@@ -88,7 +87,7 @@ export function quoteOperation(operation: PreparedOperation, credits: Normalized
     amount = null
     notes.push('No verified price formula is available for this operation')
   }
-  const balance = credits.anlas.total
+  const balance = mode === 'official' ? credits.anlas.total : credits.remaining_points ?? credits.anlas.total
   const model = operation.endpoint === '/ai/generate-image' ? String(operation.payload['model']) : ''
   const isV5 = model.startsWith('nai-diffusion-5-')
   const share = isV5 ? Math.max(1, Math.round(Number(options.v5Share ?? 1))) : 1
@@ -104,12 +103,12 @@ export function quoteOperation(operation: PreparedOperation, credits: Normalized
     }
     : null
   if (v5 && (mode !== 'official' || share > 1)) {
-    notes.push(`V5 由该接口额度池结算，不再按积分计价；按 ${share} 人平分，满池约 ${v5.images_per_full_bar} 张 832×1216，每张约占用你份额的 ${v5.percent_per_image}%`)
+    notes.push(`V5 额度池与积分分别估算。按 ${share} 人平分，满池约 ${v5.images_per_full_bar} 张 832×1216，每张约占用你份额的 ${v5.percent_per_image}%`)
     // The share note replaces the client's generic "cannot read the percentage" caveat.
     const stale = notes.findIndex((note) => note.includes("this endpoint's own allowance"))
     if (stale >= 0) notes.splice(stale, 1)
     if (v5Remaining !== null) {
-      notes.push(`该接口当前 V5 剩余额度：${v5Remaining}%`)
+      notes.push(`该接口当前 V5 剩余额度：${percentLabel(v5Remaining)}`)
     } else if (options.siteToken) {
       notes.push('该接口已配置站点令牌：nai_check_credits 可读取其 V5 剩余百分比')
     }

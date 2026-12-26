@@ -58,6 +58,34 @@ describe('V5 Precise Reference & Outfit Reference (0.20.0)', () => {
     expect(pickV45ReferenceCanvas(400, 900)).toMatchObject({ width: 1024, height: 1536 })
   })
 
+  it.each(['nai-diffusion-5-full', 'nai-diffusion-4-5-full'])('只复用本次请求的像素处理，保留槽顺序与计费 %s', async (model) => {
+    const read = vi.spyOn(await import('../src/core/imageInputs.ts'), 'readImage')
+    const resize = vi.spyOn(await import('../src/core/referenceImage.ts'), 'preparePreciseReferenceImage')
+    const dir = tempDir()
+    const path = writeSolidPng(dir, 'source.png', 512, 512)
+    const request = {
+      model, prompt: 'seaside station', image_path: path,
+      precise_references: [
+        { type: 'style', image_path: path, strength: 0.5 },
+        { type: 'character', image_path: dir + '/./source.png', strength: 0.9 },
+      ],
+    }
+    const first = await prepareOperation(request, 'img2img')
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(resize).toHaveBeenCalledTimes(1)
+    const params = first.payload.parameters as Record<string, any>
+    expect(params.director_reference_images).toEqual([expect.any(String), params.director_reference_images[0]])
+    expect(params.director_reference_strength_values).toEqual([0.5, 0.9])
+    expect(first.summary.references).toMatchObject([{ wire_caption: 'style' }, { wire_caption: 'character' }])
+    const credits = { active: false, tier: 0, anlas: { total: 0, subscription: 0, purchased: 0 }, perks: {} }
+    const plain = await prepareOperation({ ...request, precise_references: [] }, 'img2img')
+    expect(quoteOperation(first, credits).estimated_anlas).toBe(Number(quoteOperation(plain, credits).estimated_anlas) + 10)
+    writeSolidPng(dir, 'source.png', 512, 512, [0, 120, 255, 255])
+    const second = await prepareOperation(request, 'img2img')
+    expect(resize).toHaveBeenCalledTimes(2)
+    expect((second.payload.parameters as any).director_reference_images[0]).not.toBe(params.director_reference_images[0])
+  })
+
   it('compiles V5 character, outfit (costume), style, and prefer_same_outfit wire captions accurately', async () => {
     const dir = tempDir()
     const charImg = writeSolidPng(dir, 'char.png', 200, 300, [200, 100, 50, 255])

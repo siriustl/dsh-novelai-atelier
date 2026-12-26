@@ -6,9 +6,9 @@ NovelAI Atelier is a DeepSeek Harness plugin. The embedded workbench and convers
 
 The call contract (single call returns the final image, sequential calls for several images, optional quote) is in the `novelai-prompting` skill. This topic covers the workbench data model behind those calls: where drafts, library entries, receipts and schedules live, and how to read them back.
 
-Use `nai_edit_image` with required `operation`: `img2img`, `inpaint`, `enhance`, `upscale`, `augment`, or `encode_vibe`. Supply `image_path`, convenient `prompt`/`model` fields, and additional fields in `request`. Inpaint also needs `mask_path` (white repaints, black preserves); augment needs `tool`. Read `nai_get_presets({"operation":"inpaint"})` only when the detailed contract is needed. Nested request fields win over flat fields. `nai_prepare_image` creates local crops, resized images and masks without remote generation.
+Use `nai_edit_image` with required `operation`: `img2img`, `inpaint`, `outpaint`, `enhance`, `upscale`, `augment`, or `encode_vibe`. Supply `image_path`, convenient `prompt`/`model` fields, and additional fields in `request`. Inpaint also needs `mask_path` (white repaints, black preserves); augment needs `tool`. Read `nai_get_presets({"operation":"inpaint"})` only when the detailed contract is needed. Nested request fields win over flat fields. `nai_prepare_image` creates local crops, resized images and masks without remote generation.
 
-Generation and remote edits may consume Anlas. A quote does not authorize generation, and unknown cost is not zero.
+Generation and remote edits may consume Anlas or V5 allowance. A quote does not authorize generation, and unknown cost is not zero. Use the gallery query with a batch ID to find comparison siblings. The workbench can compare two images, inspect parameter differences, and create a new draft from either recipe.
 
 Several NovelAI endpoints may be configured (official host or a relay). Choose one deliberately:
 
@@ -89,10 +89,15 @@ Only create or modify scheduled generation on the user's explicit request. Sched
   "mode": "ai",
   "instruction": "画一张清新治愈的清晨森林插画，光影自然",
   "model": "nai-diffusion-5-full",
+  "v5_tier": "medium",
+  "width": 512,
+  "height": 768,
   "count": 1,
   "output_subdir": "daily-forest",
   "active": false
 }
 ```
 
-Use `action:"list"` to list NAI scheduled tasks, `action:"view"` with `id` for details and delivery history, `action:"run"` with `id` to trigger immediately, and `action:"delete"` with `id` to remove. `nai_workbench_status({"schedule_id":"actual-task-id"})` also reads a DSH task and its delivery history; `job_id` reads an existing image/task result. Do not combine those IDs. `nai_workbench_status({"info":true})` reports actual runtime version, registered tools and public output directory. Credentials stay in local settings, not prompts, exports or replies.
+Use `action:"list"` for NAI tasks and `action:"view"` with `id` for delivery history. A one-time task can report `status:"ended"` while `executionActive:true`. Check the target session or gallery receipt before reporting generation success. Use `action:"run"` only for an explicitly requested extra execution. The scheduled occurrence stays in place. Use `action:"delete"` with `id` to remove the schedule.
+
+`nai_workbench_status({"schedule_id":"actual-task-id"})` reads a DSH task and its delivery history. Use `job_id` separately for an image result. `nai_workbench_status({"info":true})` reports the runtime version, registered tools and public output directory. Keep credentials in local settings.

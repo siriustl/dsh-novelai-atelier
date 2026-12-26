@@ -1,9 +1,16 @@
 /** Bridge between NovelAI Atelier and DSH's native host `ctx.schedule` service. */
 import { asUtc, localInstant, validTimezone } from './util.ts'
+import { GenerationRequestSchema } from '../core/models.ts'
 import { OutputSubdirSchema } from '../core/outputDirectory.ts'
 import type { Rec } from './store.ts'
 
 export const NAI_SCHEDULE_MARKER = '[NAI-Atelier 定时生图]'
+
+export class SchedulePauseError extends Error {
+  constructor(id: string, cause: unknown) {
+    super(`DSH 已创建任务 ${id}，但未确认暂停，可能仍会执行。请在 DSH 定时任务中核对并暂停，勿重复创建。`, { cause })
+  }
+}
 
 export type DshScheduleTiming =
   | { kind: 'at'; at: string }
@@ -87,8 +94,12 @@ export function normalizeDshTiming(input: Rec): DshScheduleTiming {
     const time = rawTime.length === 5 ? `${rawTime}:00` : rawTime
     const rawDays = input['weekdays']
     if (!Array.isArray(rawDays) || !rawDays.length) throw new Error('每周计划需要至少选择一个星期（weekdays）')
-    const weekdays = [...new Set(rawDays.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 7))]
-    if (!weekdays.length) throw new Error('weekdays 需要 0-6 或 1-7 的整数列表')
+    // 兼容旧工作台和工具的 0=周日，宿主使用 ISO 星期编号，周日为 7。
+    const days = rawDays.map(d => typeof d === 'string' && /^[0-7]$/u.test(d) ? Number(d) : d)
+    if (!days.every(d => typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 7)) {
+      throw new Error('weekdays 需要 0-6 或 1-7 的整数列表')
+    }
+    const weekdays = [...new Set(days.map(d => d === 0 ? 7 : d))].sort((a, b) => a - b)
     return { kind: 'weekly', weekly: { time, time_zone: tz, weekdays } }
   }
   if (kind === 'interval' || kind === 'every') {
@@ -187,9 +198,12 @@ export function buildNaiSchedulePrompt(spec: Rec, libraryEntries: Rec[] = []): s
     ...((Array.isArray(recipe['library_refs']) ? recipe['library_refs'] : []) as unknown[]).map(String),
   ].filter(Boolean))]
 
-  const count = Math.max(1, Math.min(20, Math.round(Number(spec['count'] ?? 1) || 1)))
+  const count = Number(spec['count'] ?? 1)
+  if (!Number.isInteger(count) || count < 1 || count > 20) throw new Error('每次张数需要 1–20 的整数')
   const outputSubdir = cleanSubdir(spec['output_subdir'] ?? req['output_subdir'])
-  const endpoint = typeof spec['endpoint'] === 'string' && spec['endpoint'].trim() ? spec['endpoint'].trim() : ''
+  const endpoint = [spec['endpoint'], req['endpoint']].find(
+    (value): value is string => typeof value === 'string' && value.trim() !== '',
+  )?.trim()
 
   const model = String(spec['model'] ?? req['model'] ?? 'nai-diffusion-5-full')
   const v5Tier = String(spec['v5_tier'] ?? req['v5_tier'] ?? '')
@@ -200,8 +214,17 @@ export function buildNaiSchedulePrompt(spec: Rec, libraryEntries: Rec[] = []): s
   const sampler = spec['sampler'] ?? req['sampler']
   const qualityPreset = spec['quality_preset'] ?? req['quality_preset']
   const negativePreset = spec['negative_preset'] ?? req['negative_preset']
-  const seedMode = String(spec['seed_mode'] ?? (mode === 'fixed' ? 'random' : 'random'))
   const seed = spec['seed'] ?? req['seed']
+  const seedMode = spec['seed_mode'] ?? (seed == null ? 'random' : 'fixed')
+  if (width != null || height != null) {
+    const shape = GenerationRequestSchema.shape
+    if (width == null || height == null || !shape.width.safeParse(width).success || !shape.height.safeParse(height).success) {
+      throw new Error('请同时指定宽度与高度，均为 64–4096 之间的 64 倍数')
+    }
+  }
+  if (seedMode === 'fixed' && !GenerationRequestSchema.shape.seed.safeParse(seed).success) {
+    throw new Error('固定种子需要 0–4294967295 的整数')
+  }
   const preciseRefs = Array.isArray(spec['precise_references'])
     ? spec['precise_references']
     : Array.isArray(req['precise_references'])
@@ -244,7 +267,7 @@ export function buildNaiSchedulePrompt(spec: Rec, libraryEntries: Rec[] = []): s
   }
 
   const paramBits: string[] = [`operation=${operation}`, `model=${model}`]
-  if (v5Tier && v5Tier !== 'high') paramBits.push(`v5_tier=${v5Tier}`)
+  if (v5Tier && (v5Tier !== 'high' || model === 'nai-diffusion-5-full')) paramBits.push(`v5_tier=${v5Tier}`)
   if (width && height) paramBits.push(`size=${width}x${height}`)
   if (steps != null) paramBits.push(`steps=${steps}`)
   if (scale != null) paramBits.push(`scale=${scale}`)
@@ -267,6 +290,7 @@ export function buildNaiSchedulePrompt(spec: Rec, libraryEntries: Rec[] = []): s
   if (endpoint) {
     lines.push(`   - 接口约束：必须传顶层 \`endpoint: ${JSON.stringify(endpoint)}\`，不要切换到其他接口。`)
   }
+  lines.push('若提交后结果不明，请核对回执与画廊，无法确认时停止并汇报，不要再次提交。')
 
   return lines.join('\n')
 }
@@ -287,12 +311,10 @@ export function legacyPlanToDshPayload(legacy: Rec, libraryEntries: Rec[] = []):
   } else if (kind === 'interval') {
     timing = normalizeDshTiming({ kind: 'interval', interval_minutes: legacy['interval_minutes'] ?? 60 })
   } else {
-    const rawAt = String(legacy['at'] ?? '')
-    const parsed = rawAt ? Date.parse(rawAt) : NaN
-    const at = Number.isFinite(parsed) && parsed > Date.now() + 60_000
-      ? new Date(parsed).toISOString()
-      : new Date(Date.now() + 3600_000).toISOString()
-    timing = { kind: 'at', at }
+    timing = normalizeDshTiming({ kind, at: legacy['at'] ?? legacy['next_run'], timezone: tz })
+    if (timing.kind === 'at' && Date.parse(timing.at) <= Date.now()) {
+      throw new Error('原单次计划已经过期，未迁移。请按需要新建计划并选择未来的时间。')
+    }
   }
   const prompt = buildNaiSchedulePrompt(legacy, libraryEntries)
   return { title, prompt, timing, active: legacy['enabled'] === true }

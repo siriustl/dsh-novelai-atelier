@@ -112,12 +112,21 @@ describe('Outpainting engine', () => {
       const context = prepared.inpaint_context!
       const generated = Raster.blank(uploaded.width, uploaded.height, [0, 255, 0, 255])
       const result = decodePng(postprocessInpaint(context.source.toPng(), context.mask.toPng(), generated.toPng(), prepared))
+      // 逐字节检查全部保留区，只为首个不一致的像素构造断言和诊断信息。
+      const rgba = [45, 67, 89, 128]
+      let preserved = 0
       for (let i = 0; i < context.mask.data.length; i += 4) {
-        if (context.mask.data[i] === 0) {
-          expect(Array.from(uploaded.data.subarray(i, i + 4))).toEqual([45, 67, 89, 128])
-          expect(Array.from(result.data.subarray(i, i + 4))).toEqual([45, 67, 89, 128])
+        if (context.mask.data[i] !== 0) continue
+        preserved++
+        for (let c = 0; c < 4; c++) {
+          if (uploaded.data[i + c] !== rgba[c] || result.data[i + c] !== rgba[c]) {
+            const pixel = `(${i / 4 % uploaded.width}, ${Math.floor(i / 4 / uploaded.width)})`
+            expect(Array.from(uploaded.data.subarray(i, i + 4)), '上传像素 ' + pixel).toEqual(rgba)
+            expect(Array.from(result.data.subarray(i, i + 4)), '合成像素 ' + pixel).toEqual(rgba)
+          }
         }
       }
+      expect(preserved).toBeGreaterThan(0)
     } finally { unlinkSync(transparentPath) }
   })
 

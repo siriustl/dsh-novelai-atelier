@@ -10,6 +10,36 @@ const folders: string[] = []
 afterEach(() => { vi.unstubAllEnvs(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }) })
 
 describe('DSH runtime integration', () => {
+  it('使用桌面端的结构化路由前缀，仅允许宿主认证过的所有者', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nai-peer-')); folders.push(root)
+    vi.stubEnv('NOVELAI_WORKBENCH_DIR', root)
+    const ctx = new Context()
+    let route: any
+    ctx.provide('connection', {})
+    ctx.provide('webServer', {
+      collectIndexInjections: vi.fn(),
+      register(spec: any) { route = spec; return () => { route = undefined } },
+    })
+    try {
+      const fiber = ctx.plugin({ apply }, { token: '', outputDirectory: '', proxyUrl: '', apiPrefix: '/custom/nai', startWorker: false })
+      await fiber
+      const owner = { principal: { kind: 'owner' } }
+      const rows: unknown[] = []
+      ctx.emit('webserver/index-inject', rows as any, owner)
+      expect(rows).toEqual([{ kind: 'global', name: '__NAI_ATELIER_API_PREFIX__', value: '/custom/nai' }])
+      expect(route.auth).toBe('required')
+      for (const [peer, code] of [[undefined, 403], [{ principal: { kind: 'guest' } }, 403], [owner, 200]] as const) {
+        const res = { writeHead: vi.fn(), end: vi.fn() }
+        await route.handler({ url: '/custom/nai/api/bootstrap?compact=true', headers: {}, method: 'GET' }, res, peer)
+        expect(res.writeHead.mock.calls[0]?.[0]).toBe(code)
+      }
+      await fiber.dispose()
+      expect(route).toBeUndefined()
+      ctx.emit('webserver/index-inject', rows as any, owner)
+      expect(rows).toHaveLength(1)
+    } finally { await ctx.fiber.dispose() }
+  })
+
   it('registers tools, authenticated routes and disposable skills on the current SDK', async () => {
     const root = mkdtempSync(join(tmpdir(), 'nai-runtime-')); folders.push(root)
     vi.stubEnv('NOVELAI_WORKBENCH_DIR', root)

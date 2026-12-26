@@ -2,8 +2,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { z } from 'zod'
-import { expandPath } from './imageInputs.ts'
-import { prepareMask, readImage, type ImageInput, type MaskSettings } from './imageInputs.ts'
+import { expandPath, prepareMask, readImage, type ImageInput, type MaskSettings } from './imageInputs.ts'
 import { compileRequest, GenerationRequestSchema, MODEL_IDS, splitPromptText, validateRequest, isV5, isV5Medium, type GenerationRequest, type CharacterInput } from './models.ts'
 import { decodePng, encodePng } from './png.ts'
 import { Raster, imageBase64, sha256Hex } from './raster.ts'
@@ -41,7 +40,10 @@ function prepared(partial: Partial<PreparedOperation> & Pick<PreparedOperation, 
 
 // ---------- request schemas ----------
 
-const Base = GenerationRequestSchema.partial({ width: true, height: true }).extend({
+// 图像操作省略尺寸时沿用源图或扩图画布。Zod 4 的 partial 仍会补上文生图默认尺寸。
+const Base = GenerationRequestSchema.extend({
+  width: GenerationRequestSchema.shape.width.unwrap().optional(),
+  height: GenerationRequestSchema.shape.height.unwrap().optional(),
   max_anlas: z.number().int().min(0).default(0),
 })
 
@@ -477,7 +479,7 @@ function resolvePreciseReference(ref: PreciseReference, v5: boolean, warnings: s
   return { baseCaption, strength: ref.strength, secondaryStrength, isCharacterLike }
 }
 
-async function attachPreciseReferences(preparedOp: PreparedOperation, references: PreciseReference[], model: string): Promise<void> {
+async function attachPreciseReferences(preparedOp: PreparedOperation, references: PreciseReference[], model: string, base?: ImageInput): Promise<void> {
   if (!references.length) return
   const v5 = isV5(model)
   const resolved = references.map((ref) => resolvePreciseReference(ref, v5, preparedOp.warnings))
@@ -487,19 +489,21 @@ async function attachPreciseReferences(preparedOp: PreparedOperation, references
   const params = preparedOp.payload['parameters'] as Record<string, unknown>
   const images: string[] = []
   const summaries: Record<string, unknown>[] = []
+  // 同一请求内只保留编码结果。每个槽的描述、强度和计费仍按原顺序独立处理。
+  const byPath = new Map<string, { base64: string; summary: Record<string, unknown> }>()
   for (let i = 0; i < references.length; i++) {
     const ref = references[i]!
     const item = resolved[i]!
-    const source = await readImage(ref.image_path)
-    const preparedImg = await preparePreciseReferenceImage(source, v5)
-    images.push(preparedImg.base64)
-    summaries.push({
-      ...source.summary,
-      prepared_width: preparedImg.prepared_width,
-      prepared_height: preparedImg.prepared_height,
-      preprocessing: preparedImg.preprocessing,
-      wire_caption: item.baseCaption,
-    })
+    const path = expandPath(ref.image_path)
+    let cached = byPath.get(path)
+    if (!cached) {
+      const source = base?.summary['path'] === path ? base : await readImage(path)
+      const { base64, ...dimensions } = await preparePreciseReferenceImage(source, v5)
+      cached = { base64, summary: { ...source.summary, ...dimensions } }
+      byPath.set(path, cached)
+    }
+    images.push(cached.base64)
+    summaries.push({ ...cached.summary, wire_caption: item.baseCaption })
   }
   params['director_reference_images'] = images
   params['director_reference_descriptions'] = resolved.map((r) => ({ caption: { base_caption: r.baseCaption, char_captions: [] }, legacy_uc: false }))
@@ -603,7 +607,7 @@ async function prepareImageToImage(request: EnhanceRequest, operation: 'img2img'
   params['color_correct'] = request.color_correct
   preparedOp.operation = operation
   if (operation === 'img2img' && request.precise_references.length > 0) {
-    await attachPreciseReferences(preparedOp, request.precise_references, resolved.model)
+    await attachPreciseReferences(preparedOp, request.precise_references, resolved.model, source)
   }
   if (operation === 'enhance' && request.mode === 'max') {
     params['upscaled_enhance'] = true

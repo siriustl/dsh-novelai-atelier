@@ -1,3 +1,4 @@
+import { listenLoopback } from '../scripts/fixtures/loopback.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
@@ -15,8 +16,7 @@ async function fixture() {
   const handler = createApiHandler({ workbench: wb, checkRequest: async () => true })
   const server = createServer((req, res) => { void handler(req, res, '/custom/nai') })
   fixtures.push({ wb, server })
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
-  const base = `http://127.0.0.1:${(server.address() as any).port}/custom/nai/api`
+  const base = `${await listenLoopback(server)}/custom/nai/api`
   const post = (path: string, body: unknown) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   return { wb, base, post }
 }

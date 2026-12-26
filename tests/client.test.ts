@@ -234,6 +234,11 @@ describe('keyboard and error recovery', () => {
     button(ui.render(SettingsPanel, { state: current }), '导出备份').props.onClick()
     await settle()
     expect(saveBlob).toHaveBeenCalledWith(blob, 'snapshot.zip')
+    expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/backups\/export\?credentials=omit$/u), expect.anything())
+    nodes(ui.render(SettingsPanel, { state: current })).find(n => n.type === 'input' && n.props.type === 'checkbox')!.props.onChange({ target: { checked: true } })
+    button(ui.render(SettingsPanel, { state: current }), '导出备份').props.onClick()
+    await settle()
+    expect(fetch).toHaveBeenLastCalledWith(expect.stringMatching(/backups\/export$/u), expect.anything())
   })
   it('does not delete an endpoint when the confirmation is declined', async () => {
     const current = state()
@@ -628,7 +633,9 @@ describe('workbench refinement regressions', () => {
     button(tree, '开始放大').props.onClick(); await settle()
     expect(api).toHaveBeenCalledWith('/jobs', 'POST', expect.objectContaining({ operation: 'upscale', count: 1, request: { image_path: '/source.png', max_anlas: 5 } }), expect.anything())
     expect((vi.mocked(api).mock.calls.find(([path]) => path === '/jobs')![2] as Rec)).not.toHaveProperty('max_total_anlas')
-    expect(text(tree)).not.toMatch(/预算|费用预估|仅免费/u)
+    expect(text(tree)).not.toMatch(/预算|仅免费/u)
+    expect(text(tree)).toContain('费用预估')
+    expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith('/quote'))).toBe(false)
   })
 
   it('reuses the idempotency key when a batch response was not confirmed', async () => {
