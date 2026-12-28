@@ -1,6 +1,6 @@
 {
   "name": "dsh-novelai-atelier",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "description": "NovelAI Atelier for DeepSeek Harness: NovelAI V5/V4.5 image generation tools + embedded workbench",
   "author": "siriustl and contributors",
   "type": "module",
@@ -23,7 +23,8 @@
   ],
   "main": "./lib/index.js",
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0-rc.2"
   },
   "packageManager": "pnpm@11.8.0",
   "exports": {
@@ -81,8 +82,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-scope": "^0.2.0-rc.2 || ^0.3.0-rc.5",
-    "@deepseek-ai/dsh-tools": "^0.2.0-rc.2 || ^0.3.0-rc.5",
+    "@deepseek-ai/dsh-scope": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1 || >=0.3.0-rc.5 || >=0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1 || >=0.3.0-rc.5 || >=0.4.0-rc.1",
     "@deepseek-ai/schemastery": "^3.18.4"
   },
   "peerDependenciesMeta": {

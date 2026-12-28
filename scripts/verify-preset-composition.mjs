@@ -24,6 +24,11 @@ const current = typeof ToolRuntime.prototype.setRoot === 'function'
 const toolsFor = (ctx, key) => current ? ctx.tools.getAll(key) : ctx.tools.schemas(key)
 if (boot.evaluatePluginCompatibility) {
   assert.equal(boot.evaluatePluginCompatibility(pkg), undefined, '插件声明不兼容本机 DSH')
+  // 用宿主自己的规则验证安装准入，后续 RC 只检查声明。
+  for (const version of ['0.2.0-rc.2', '0.3.0-rc.5', '0.4.0-rc.1', '0.4.0-rc.2', '0.4.1-rc.1', '0.5.0-rc.1']) {
+    assert.equal(boot.evaluatePluginCompatibility(pkg, {}, version), undefined, version)
+  }
+  assert.deepEqual(boot.evaluatePluginCompatibility(pkg, {}, '0.2.0-rc.1')?.requirements, { 'engines.dsh': pkg.engines.dsh })
 }
 // 使用独立的插件文件副本。Windows 的映射盘可能能创建目录联接，却无法通过它解析模块。
 await mkdir(join(project, '.nai-verification/preset-composition'), { recursive: true })

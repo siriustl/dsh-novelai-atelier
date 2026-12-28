@@ -25,6 +25,13 @@ const layer = profile.layers.find(row => row.packageName === pkg.name)
 assert.ok(layer, '安装后未找到插件层')
 const resolution = await boot.createRuntimeResolution({ installAnchor: anchor, profile, home })
 const ctx = new Context()
+const detachAgents = []
+// 新版宿主将登记与 agent/created 通知分开。沿用旧宿主的单步登记接口。
+async function registerAgent(agent, source = 'startup') {
+  if (typeof ctx.agents.enter !== 'function') return ctx.agents.register(agent)
+  detachAgents.push(ctx.agents.enter(agent))
+  await ctx.agents.announce(agent, source)
+}
 const prefix = '/api/atelier-test'
 const secret = randomBytes(32).toString('base64url')
 const mount = async (name, config = {}) => {
@@ -106,7 +113,7 @@ try {
   const { createScope } = await load('dsh-scope')
   const agent = { id: 'atelier-owner', session: { id: 'atelier-owner' } }
   agent.ctx = createScope(ctx, agent).ctx
-  await ctx.agents.register(agent)
+  await registerAgent(agent, phase === 'restart' ? 'resume' : 'startup')
   const tool = async (name, args, actor = agent) => {
     const result = (await ctx.tools.execute({
       calls: [{ id: randomBytes(8).toString('hex'), name, arguments: JSON.stringify(args) }],
@@ -125,7 +132,7 @@ try {
     ptc = new PtcToolRegistry(ptcCtx, { name: 'run_code' })
     ptc.mountRoot()
   })
-  await ctx.agents.register(ptcAgent)
+  await registerAgent(ptcAgent)
   const toggle = ptc.bindings(ptcAgent).find(t => t.name === 'nai_use_tools')
   const exec = { agent: ptcAgent, signal: AbortSignal.timeout(10000) }
   assert.equal((await toggle.execute({}, exec)).tool_count, 16)
@@ -171,7 +178,7 @@ try {
     assert.ok(Date.parse(receipt.deliveredAt) >= Date.parse(once.scheduledAt))
     // 测试会话按收到的固定计划执行工具。默认接口指向无效路径，误用它将无法出图。
     recipient.ctx = createScope(ctx, recipient).ctx
-    await ctx.agents.register(recipient)
+    await registerAgent(recipient)
     assert.equal((await tool('nai_use_tools', {}, recipient)).tool_count, 16)
     const png = await sharp({ create: { width: 512, height: 768, channels: 3, background: '#446688' } }).png().toBuffer()
     const { server, calls } = novelaiFixture(png)
@@ -241,5 +248,6 @@ try {
   }
   console.log(JSON.stringify({ phase, pid: process.pid, dsh: boot.getDshRuntimeVersion(), plugin: pkg.version, passed: true }))
 } finally {
+  for (const detach of detachAgents.reverse()) detach()
   await ctx.fiber.dispose()
 }

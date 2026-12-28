@@ -65,7 +65,7 @@ try {
   execFileSync('tar', ['-xzf', tarball, '-C', dir, '--strip-components=1'], { windowsHide: true })
   const installed = createRequire(join(profile, 'package.json'))
   const manifest = installed(pkg.name + '/package.json')
-  for (const key of ['name', 'version', 'license', 'exports', 'dsh', 'peerDependencies', 'dependencies']) {
+  for (const key of ['name', 'version', 'license', 'exports', 'dsh', 'engines', 'peerDependencies', 'dependencies']) {
     assert.deepEqual(manifest[key], pkg[key], '安装包的 ' + key + ' 与源码不一致')
   }
   for (const file of [manifest.dsh.bundle.patch, 'README.md', 'INSTALL.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'assets/guides/quickstart.md']) {

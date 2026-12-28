@@ -6,11 +6,10 @@
 
 DSH 桌面版的 `desktop` profile 由桌面程序管理，在界面内即可完成安装与启用：
 
-1. 从 [Releases](https://github.com/siriustl/dsh-novelai-atelier/releases) 下载对应的 `.tgz`，放在稳定目录中，保留压缩包。测试本地候选版时直接使用 `release/` 下的文件。
-2. 打开 DSH 左侧「设置 → 插件 → 添加插件」。
-3. 在「包名或地址」中填入该 `.tgz` 文件的绝对路径。
-4. 安装完成后若出现「立即启用」，点击并确认插件处于启用状态。
-5. **完整退出并重新打开 DSH**，让 Host、原生依赖（`sharp`）和前端工作台模块一起生效。
+1. 打开 DSH 左侧「设置 → 插件 → 添加插件」。
+2. 在「包名或地址」中填入 `dsh-novelai-atelier`。也可以从 [Releases](https://github.com/siriustl/dsh-novelai-atelier/releases) 下载 `.tgz`，放到固定目录并填入文件的绝对路径。使用本地包时请保留压缩包。
+3. 安装完成后若出现「立即启用」，点击并确认插件处于启用状态。
+4. **完整退出并重新打开 DSH**，让 Host、原生依赖（`sharp`）和前端工作台模块一起生效。
 
 ## 初始配置与验证
 
@@ -28,7 +27,7 @@ DSH 桌面版的 `desktop` profile 由桌面程序管理，在界面内即可完
 
 ## 升级
 
-在「设置 → 插件 → 添加插件」中填入新版 `.tgz` 的绝对路径覆盖安装，完成后完整退出并重新打开 DSH。
+在「设置 → 插件 → 添加插件」中填入 `dsh-novelai-atelier@版本号` 或新版 `.tgz` 的绝对路径覆盖安装，完成后完整退出并重新打开 DSH。
 
 ## 开发者本地挂载
 
@@ -40,7 +39,7 @@ DSH 桌面版的 `desktop` profile 由桌面程序管理，在界面内即可完
 
 ## 兼容性
 
-插件使用 DeepSeek Harness 提供的工具注册表、作用域和右侧栏。支持范围见 [package.json](package.json) 的 `peerDependencies`。官方桌面端由宿主验证请求来源与登录态，工作台只允许所有者访问。开发者可按[源码仓库](https://github.com/siriustl/dsh-novelai-atelier)中的 `CONTRIBUTING.md` 验收本机安装包。
+插件使用 DeepSeek Harness 提供的工具注册表、作用域和右侧栏。最低宿主版本见 [package.json](package.json) 的 `engines.dsh`，后续 RC 也可安装。实测宿主见对应的 [Release](https://github.com/siriustl/dsh-novelai-atelier/releases)。官方桌面端由宿主验证请求来源与登录态，工作台只允许所有者访问。开发者可按[源码仓库](https://github.com/siriustl/dsh-novelai-atelier)中的 `CONTRIBUTING.md` 验收本机安装包。
 
 ## 数据目录与卸载
 

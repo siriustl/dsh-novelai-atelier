@@ -10,7 +10,7 @@ const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 const filename = `${pkg.name}-${pkg.version}.tgz`
 const tarball = process.argv[2] ? resolve(process.argv[2]) : join(root, 'release', filename)
 const packed = JSON.parse(execFileSync('tar', ['-xOf', tarball, 'package/package.json'], { encoding: 'utf8', windowsHide: true }))
-for (const key of ['name', 'version', 'license', 'repository', 'dsh', 'peerDependencies']) {
+for (const key of ['name', 'version', 'license', 'repository', 'dsh', 'engines', 'peerDependencies']) {
   assert.deepEqual(packed[key], pkg[key], `安装包中的 ${key} 已过期，请重新打包`)
 }
 const url = pkg.repository.url.replace(/\.git$/u, '')
@@ -19,8 +19,8 @@ const entry = `url: ${url}
 name: ${name}
 category: vision
 description:
-  en: Draw anime characters with NovelAI in DSH chat or the sidebar. Reuse characters and artist mixes, add reference images, edit selected areas, and schedule generations.
-  zh: 在 DSH 会话或右栏用 NovelAI 画二次元角色，支持角色与画师资料库、精确参考、局部重绘和定时生图。
+  en: Generate and edit images with NovelAI in DSH chat, with reusable characters, artist mixes, scheduled generation, and an optional sidebar.
+  zh: 在 DSH 对话中用 NovelAI 生图、改图和设置定时任务，可复用角色与画师组合，也可以在右侧工作台手动调整。
 tarball: ${url}/releases/download/v${pkg.version}/${filename}
 `
 const directory = join(root, 'release', 'dsh-market', 'data', 'plugins')
